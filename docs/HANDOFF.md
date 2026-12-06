@@ -4,7 +4,7 @@ description: "Estado atual do TooieRecomp por área: build Linux/Windows, runtim
 status: current
 type: handoff
 project: TooieRecomp
-updated: 2026-11-22
+updated: 2026-12-06
 tags: [tooie-recomp, handoff, status]
 ---
 # Handoff — TooieRecomp
@@ -328,6 +328,12 @@ validação pendente na spec de testes. Não há plano de execução ativo na ra
   Regressão falhou antes e passou depois: 107 verificações de câmera, incluindo J1/J2 com porta/câmera distintas;
   suíte Windows 30/30 e build passaram. Usuário confirmou o funcionamento do ajuste de mira/zoom no Windows
   (2026-11-02); aceite restrito aos casos testados, sem matriz exaustiva por jogador/mapa. Linux: `NOT_RUN`.
+- Inversão em primeira pessoa e em voo/nado (2026-11-22, relato de jogadores da v0.1.8: opções acinzentadas):
+  General → Invert First Person View / Invert Flying & Swimming agora ativas. Padrão Invert Y = controle original
+  (confirmado no jogo), então saves existentes não mudam. `bastick_getX/Y` invertem só dentro dos escopos de voo,
+  nado e primeira pessoa (110 entradas na tabela de funções). Teste `tooie_stick_invert_test`. Usuário confirmou no
+  Windows (2026-12-06); Invert X mantido por coerência/acessibilidade. Linux: `NOT_RUN`. HUD Placement continua desativado
+  (o HUD do Tooie não é marcado para o RT64). Contrato: [[specs/Tooie/input-and-controllers#3.3.2 First-person and flying/swimming inversion]].
   Guarda atual do guest é refeita antes de mover; entrada host usa a última elegibilidade publicada por jogador.
   Sem novos logs/contadores no jogo. Regressões permanentes fora do executável; cobertura sintética não comprova
   sensação visual, colisão real ou todos os desafios/transformações. Usuário confirmou o funcionamento no Windows

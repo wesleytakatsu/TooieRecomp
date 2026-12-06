@@ -4,7 +4,7 @@ description: "Native digital camera requests, player ownership, orbit filters an
 status: current
 type: reverse-engineering
 project: TooieRecomp
-updated: 2026-11-02
+updated: 2026-12-06
 tags: [reverse-engineering, camera, input, multiplayer]
 ---
 
@@ -91,6 +91,22 @@ camera feel, camera-controller coverage or all transformation transitions. The u
 on Windows (2026-11-01), limited to the cases tested (`USER_OBSERVED`). Linux: `NOT_RUN`.
 
 Host policy and validation boundaries: [input contract](../../specs/Tooie/input-and-controllers.md#331-analog-camera).
+
+## Stick readers for flight, swimming and first person (`PROVEN`, static MIPS)
+
+`bastick_getX` (`8009EF28`) and `bastick_getY` (`8009EF34`) return `PlayerState->stick` (`+0x128`) values `+0x54`/`+0x58`,
+filled by `bastick_update` from `bakey_getStick`. Their callers in the US ROM:
+
+| Use | Readers |
+| :--- | :--- |
+| Flight | `bafly_entrypoint_9` (X -> `yaw_setVelocityBounded`/`yaw_setIdeal`), `bafly_entrypoint_10` (Y -> pitch), called from `bsbfly`, `bskazfly`, `bskazglide`, `bsbeefly`; `bsbeefly` `80800480` (bee yaw); `bsbfly` `80800C38` and `bskazfly` `80800BDC` (X and -Y into a camera-relative vector for `8009BA9C`, role `UNKNOWN`) |
+| Swimming | `baswim_entrypoint_11` (X -> yaw), `baswim_entrypoint_12` (Y -> pitch), called from `bsbswim`, `bsbanswim`; `bskaztorpedo` `8080016C`/`8080024C`; `bssub` `80800634`/`80800768` |
+| First person | `bafpctrl` `808002A4` (pitch and yaw `-= axis * k * dt`), `bsfirstp` `80804848`, `baeggaim` `808000B4` |
+| Other | `bsclimb` `8080005C` (Y), `func_8009CFE8` via `func_8009D088` (X) |
+
+Cross-overlay calls use the resident entrypoint thunks (`_bafly_entrypoint_9` = `80084C10`, `_baswim_entrypoint_11` =
+`800852C0`, 8 bytes per entrypoint). Native pitch is airplane-style (stick up = nose/view down): `PROVEN`
+in game on Windows (2026-12-06) by flipping Y relative to it.
 
 ## Depth probes read the Z-buffer from RDRAM
 

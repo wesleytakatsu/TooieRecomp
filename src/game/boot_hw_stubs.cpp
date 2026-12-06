@@ -15,6 +15,7 @@
 
 #include "recomp.h"
 #include "tooie_analog_camera_hook.h"
+#include "tooie_stick_invert.h"
 #include "funcs.h"
 #include "librecomp/game.hpp"
 #include "librecomp/addresses.hpp"
@@ -6158,6 +6159,7 @@ void register_boot_lookup_stubs() {
     recomp::overlays::add_loaded_function(static_cast<int32_t>(0x80112D90), tooie_wrap_func_80112D90);
     recomp::overlays::add_loaded_function(static_cast<int32_t>(0x80112C3C), tooie_camera_filter_yaw);
     recomp::overlays::add_loaded_function(static_cast<int32_t>(0x80115750), tooie_camera_filter_pitch);
+    tooie_stick_invert::install_hooks();
     recomp::overlays::add_loaded_function(static_cast<int32_t>(0x80110588), tooie_wrap_func_80110588);
     recomp::overlays::add_loaded_function(static_cast<int32_t>(0x80116218), tooie_wrap_func_80116218);
     recomp::overlays::add_loaded_function(static_cast<int32_t>(0x80112E84), tooie_wrap_func_80112E84);

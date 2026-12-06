@@ -226,6 +226,8 @@ add_executable(TooieRecompiled
     ${CMAKE_SOURCE_DIR}/src/game/tooie_analog_camera.cpp
     ${CMAKE_SOURCE_DIR}/src/game/tooie_analog_camera_config.cpp
     ${CMAKE_SOURCE_DIR}/src/game/tooie_analog_camera_hook.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/tooie_stick_invert.cpp
+    ${CMAKE_SOURCE_DIR}/src/game/tooie_stick_invert_hook.cpp
     ${CMAKE_SOURCE_DIR}/src/game/tooie_window.cpp
     ${CMAKE_SOURCE_DIR}/src/game/tooie_error.cpp
     ${CMAKE_SOURCE_DIR}/src/game/tooie_diag.cpp
@@ -630,6 +632,8 @@ foreach(_t bcf28_helpers_test core1_ra_wrappers_test stick_angle_thunk_test)
         ${CMAKE_SOURCE_DIR}/src/game/tooie_expanded_memory.cpp
         ${CMAKE_SOURCE_DIR}/src/game/tooie_analog_camera.cpp
         ${CMAKE_SOURCE_DIR}/src/game/tooie_analog_camera_hook.cpp
+        ${CMAKE_SOURCE_DIR}/src/game/tooie_stick_invert.cpp
+        ${CMAKE_SOURCE_DIR}/src/game/tooie_stick_invert_hook.cpp
         ${CMAKE_SOURCE_DIR}/src/game/tooie_bgm_hooks.cpp
         ${CMAKE_SOURCE_DIR}/src/game/tooie_bgm_volume.cpp
         ${CMAKE_SOURCE_DIR}/src/game/tooie_dev_warp.cpp
@@ -912,6 +916,9 @@ set_target_properties(tooie_story_coop_test PROPERTIES EXCLUDE_FROM_ALL TRUE)
 add_executable(tooie_distant_detail_test tests/tooie_distant_detail_test.cpp src/game/tooie_distant_detail.cpp)
 target_include_directories(tooie_distant_detail_test PRIVATE include ${N64MR}/N64Recomp/include ${N64MR}/thirdparty)
 set_target_properties(tooie_distant_detail_test PROPERTIES EXCLUDE_FROM_ALL TRUE)
+add_executable(tooie_stick_invert_test tests/tooie_stick_invert_test.cpp src/game/tooie_stick_invert.cpp)
+target_include_directories(tooie_stick_invert_test PRIVATE include)
+set_target_properties(tooie_stick_invert_test PROPERTIES EXCLUDE_FROM_ALL TRUE)
 foreach(_t tooie_analog_camera_test tooie_dev_forms_test tooie_dev_cheats_test tooie_glowbo_collection_test
     tooie_dev_enemy_ai_test tooie_dev_travel_menu_test tooie_object_distance_test)
     target_sources(${_t} PRIVATE src/game/tooie_story_coop.cpp)
