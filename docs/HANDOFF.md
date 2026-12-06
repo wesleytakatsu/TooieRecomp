@@ -183,7 +183,15 @@ validação pendente na spec de testes. Não há plano de execução ativo na ra
 - Versão `0.1.9`; pré-release Windows x64 e PortMaster
   (https://github.com/wesleytakatsu/TooieRecomp/releases/tag/v0.1.9) em 2026-12-06: inversão em primeira pessoa e em
   voo/nado (PR #24), Turbo e teclas dos atalhos no Dev Mode, novos padrões gráficos e idiomas sem sobreposição. Notas em
-  inglês e português: [[releases/v0.1.9]]. Windows: 38/38 + 15/15 testes, `VENDOR VERIFY OK` (61 patches).
+  inglês e português: [[releases/v0.1.9]]. Tag `v0.1.9` em `7ce48d409b0bea6d9c385af9ab16211d04ba4055`, commit
+  empacotado (PR #25, merge `3d29897`). Windows: 38/38 + 15/15 testes, `VENDOR VERIFY OK` (61 patches), auditoria dos
+  116 arquivos; PortMaster: build cruzado (121 arquivos, glibc 2.35), não executado num aparelho. Sem pacotes Linux x64.
+- `BanjoTooieRecompiled-v0.1.9-Windows-x64.zip`: 24240240 bytes, SHA-256
+  `155e7298f473370d271ac626009c5870d3bb2fc5e50d72066f608875991ad44a`; executável
+  `8ac3572323db406e854c6f401688b22f1fe0f21fd3f5936ae32ead7874f059aa`.
+- `BanjoTooieRecompiled-v0.1.9-Linux-arm64-PortMaster.zip`: 13271996 bytes, SHA-256
+  `5865eccbe2de2b614fa4f536cea9e4b9a13f11edfbefed7d6ee1ea0c2378653f`. `BUILD-INFO.txt` dos dois pacotes: commit da tag,
+  versão `0.1.9`, zero arquivos sujos. Hashes dos assets no GitHub conferidos com os locais.
 - Versão `0.1.8`; pré-release Windows x64 e PortMaster
   (https://github.com/wesleytakatsu/TooieRecomp/releases/tag/v0.1.8) em 2026-11-22, a partir da PR #23, que integrou
   todas as branches abertas (streaming de texturas da PR #22, ferramentas de materiais, Distant Detail, correção dos
