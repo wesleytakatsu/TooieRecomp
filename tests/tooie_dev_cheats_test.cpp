@@ -292,6 +292,56 @@ int main() {
         CHECK(partial[Cheat::Fly].enabled && partial[Cheat::Fly].direction == Direction::Up);
         CHECK(!partial[Cheat::Blaster].enabled && partial[Cheat::Blaster].direction == Direction::Right);
         CHECK(!parse_settings("{\"fly\": 1}")[Cheat::Fly].enabled);
+
+        Settings turbo;
+        turbo.turbo = true;
+        turbo.turbo_rate = 8;
+        const Settings turbo_back = parse_settings(serialize_settings(turbo));
+        CHECK(turbo_back.turbo && turbo_back.turbo_rate == 8);
+        CHECK(!parse_settings("{}").turbo && parse_settings("{}").turbo_rate == 5);
+        CHECK(parse_settings("{\"turbo_rate\": 0}").turbo_rate == kTurboRateMin);
+        CHECK(parse_settings("{\"turbo_rate\": 99}").turbo_rate == kTurboRateMax);
+        CHECK(parse_settings("{\"turbo_rate\": -3}").turbo_rate == kTurboRateMin);
+        CHECK(parse_settings("{\"turbo_rate\": \"fast\"}").turbo_rate == 5);
+        CHECK(!parse_settings("{\"turbo\": 1}").turbo);
+    }
+
+    // Turbo: half of each cycle pressed, starting pressed; only A and B; only while the Turbo Button is held.
+    {
+        const uint16_t a_button = 0x8000;
+        const uint16_t z_button = 0x2000;
+        Turbo turbo;
+        CHECK(turbo.step(false, a_button, 0.0, 5) == a_button);          // Turbo Button not held: unchanged
+        CHECK(turbo.step(true, a_button, 10.0, 5) == a_button);          // first press at once
+        CHECK(turbo.step(true, a_button, 10.05, 5) == a_button);         // 5/s: pressed for 0.1 s
+        CHECK(turbo.step(true, a_button, 10.15, 5) == 0);                // then released for 0.1 s
+        CHECK(turbo.step(true, a_button, 10.21, 5) == a_button);         // next cycle
+        CHECK(turbo.step(true, a_button | z_button, 10.35, 5) == z_button); // other buttons pass through
+        CHECK(turbo.step(true, z_button, 10.36, 5) == z_button);         // A released: turbo stops
+        CHECK(turbo.step(true, b_button, 20.0, 10) == b_button);         // restarts pressed
+        CHECK(turbo.step(true, b_button, 20.06, 10) == 0);               // 10/s: 0.05 s halves
+        CHECK(turbo.step(false, b_button, 20.07, 10) == b_button);       // Turbo Button released: normal B
+        CHECK(turbo.step(true, a_button, 30.0, 0) == a_button);          // rate clamped to 1/s
+        CHECK(turbo.step(true, a_button, 30.6, 0) == 0);
+        CHECK(turbo.step(true, a_button, 31.1, 99) == a_button);         // rate clamped to 10/s, same phase origin
+        CHECK(turbo.step(true, a_button, 31.16, 99) == 0);
+
+        // The settings gate: unlocked and Turbo on; each controller keeps its own cycle.
+        Settings on;
+        on.turbo = true;
+        on.turbo_rate = 5;
+        set_settings(on);
+        set_unlocked(false);
+        CHECK(apply_turbo(0, true, a_button, 40.0) == a_button);
+        CHECK(apply_turbo(0, true, a_button, 40.15) == a_button);        // locked: never released
+        set_unlocked(true);
+        CHECK(apply_turbo(0, true, a_button, 50.0) == a_button);
+        CHECK(apply_turbo(1, true, a_button, 50.15) == a_button);        // controller 2 starts its own cycle
+        CHECK(apply_turbo(0, true, a_button, 50.15) == 0);
+        CHECK(apply_turbo(4, true, a_button, 50.15) == a_button);        // out of range: unchanged
+        set_settings(Settings{});
+        CHECK(apply_turbo(0, true, a_button, 50.16) == a_button);        // Turbo off
+        set_unlocked(false);
     }
 
     std::puts("tooie_dev_cheats_test: OK");

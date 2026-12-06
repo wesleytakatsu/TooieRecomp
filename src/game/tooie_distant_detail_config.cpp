@@ -7,7 +7,9 @@ void tooie_distant_detail::add_config(recomp::config::Config& config) {
         "Keeps characters and objects in full detail far from the camera, instead of switching to their simplified "
         "models. Does not change how far objects are drawn (see Object Distance). May cost some performance in "
         "large areas. <recomp-color warning>Experimental.</recomp-color>",
-        {{off, "Off", "Off"}, {on, "On", "On"}}, off);
+        {{off, "Off", "Off"}, {on, "On", "On"}}, on);
+    // A missing graphics.json is saved with the defaults without running Load callbacks: publish the default now.
+    set_enabled(true);
     config.add_option_change_callback(option,
         [](recomp::config::ConfigValueVariant current, recomp::config::ConfigValueVariant,
            recomp::config::OptionChangeContext context) {

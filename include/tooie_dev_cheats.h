@@ -27,6 +27,10 @@ enum class Cheat {
 
 constexpr size_t kCheatCount = size_t(Cheat::Count);
 constexpr int kPlayerCount = 2;
+constexpr int kControllerCount = 4;
+constexpr unsigned kTurboRateMin = 1;
+constexpr unsigned kTurboRateMax = 10; // each half cycle must last at least one game frame
+constexpr uint16_t kTurboButtons = 0xC000; // N64 A and B
 
 struct CheatSettings {
     bool enabled = false;
@@ -43,6 +47,11 @@ struct Settings {
     bool two_players = false;
     bool character_menu = true;
     Direction character_menu_direction = Direction::Down;
+
+    // Turbo: while the Turbo Button (a recompinput input, L3 by default) is held with A or B, that button is pressed
+    // and released turbo_rate times per second.
+    bool turbo = false;
+    unsigned turbo_rate = 5;
 
     CheatSettings& operator[](Cheat cheat) { return cheats[size_t(cheat)]; }
     const CheatSettings& operator[](Cheat cheat) const { return cheats[size_t(cheat)]; }
@@ -79,12 +88,25 @@ private:
     uint16_t previous_dpad = 0;
 };
 
+// Repeats A and B while the Turbo Button is held with them. The first press starts at once; each cycle is half
+// pressed and half released. Releasing the Turbo Button or the button returns it to normal.
+class Turbo {
+public:
+    uint16_t step(bool turbo_held, uint16_t buttons, double seconds, unsigned rate);
+
+private:
+    uint16_t active = 0;
+    double start = 0;
+};
+
 // Shared between the UI thread, the input callback and the game thread.
 Settings settings();
 void set_settings(const Settings& settings);
 void set_unlocked(bool unlocked); // the Dev Mode warning was accepted; cheats do nothing before
 bool is_unlocked();
 void on_player_input(int player, bool debug_held, uint16_t buttons);
+// Applies Turbo to one controller's N64 buttons when Dev Mode is unlocked and Turbo is on (input callback only).
+uint16_t apply_turbo(int controller, bool turbo_held, uint16_t buttons, double seconds);
 bool take_request(int player, Cheat cheat); // consumes only this owner's request; rechecks unlock/enable
 void reset_requests(); // discard pending actions; keep held-button history until release
 bool two_players_active();      // unlocked and the two-player option is on

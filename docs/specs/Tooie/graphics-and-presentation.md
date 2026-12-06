@@ -3,7 +3,7 @@ title: "TooieRecomp Spec — Graphics, Presentation and High-Framerate Interpola
 description: "Technical specification for RT64 integration, widescreen culling hooks, projection policies, host endpoint-CURRENT fallback, transform interpolation guards, and presentation controls."
 status: current
 area: "specs/Tooie"
-updated: 2026-11-09
+updated: 2026-12-06
 tags: [specs, tooierecomp, graphics, rt64, widescreen, interpolation, tfpos, fps, resolution, aspect-ratio]
 ---
 
@@ -56,9 +56,9 @@ TooieRecomp renders original Nintendo 64 display lists through `RT64`, translati
 | **REQ-GFX-01** | Aspect-Aware Map Culling | `func_800CAA24` scales horizontal culling plane (`n_cam_x /= k`). | `IMPLEMENTED` |
 | **REQ-GFX-02** | Aspect-Aware Object Culling | `func_800CACEC` expands culling planes during allowlisted draw passes (`func_800B97A4` kind 3, `func_8011447C` kind 2). | `IMPLEMENTED` |
 | **REQ-GFX-03** | Cutscene Aspect Policy | Preconditions projection matrix via `compensation_factor`. | `IMPLEMENTED` |
-| **REQ-GFX-04** | tfPos CURRENT Fallback | Active whenever Interpolation is OFF (default); host-controlled via `RT64::requestHostEndpointCurrent`. | `IMPLEMENTED` |
+| **REQ-GFX-04** | tfPos CURRENT Fallback | Active whenever Interpolation is OFF; host-controlled via `RT64::requestHostEndpointCurrent`. | `IMPLEMENTED` |
 | **REQ-GFX-05** | Diagnostic Env Override | Explicit `TOOIE_DIAG_RSP_FORCE_ENDPOINT_CURRENT` overrides the option. | `IMPLEMENTED` |
-| **REQ-GFX-06** | Interpolation Graphics Option | Persisted boolean option in `graphics.json`. OFF locks to Manual 30; ON unlocks user rate (min 60). | `IMPLEMENTED` |
+| **REQ-GFX-06** | Interpolation Graphics Option | Persisted boolean option in `graphics.json`, default ON (missing or invalid values load ON; a saved OFF stays OFF). OFF locks to Manual 30; ON unlocks user rate (min 60). | `IMPLEMENTED` |
 | **REQ-GFX-07** | Below-Native Presentation Decimation | Present-only decimation preserving guest updates, audio, and ACK signals. | `IMPLEMENTED` |
 | **REQ-GFX-08** | Top-Left Present FPS Counter | Visible present FPS overlay toggle in Graphics menu; measures swapchain presents. | `IMPLEMENTED` |
 | **REQ-GFX-09** | Resolution 3x & 4x Scaling | Adds `Original3x` (720p) and `Original4x` (960p) base options with multiplicative downsampling. | `IMPLEMENTED` |
@@ -178,7 +178,8 @@ TooieRecomp renders original Nintendo 64 display lists through `RT64`, translati
 
 ### Distant detail
 
-- Graphics registers `distant_detail` (Off/On, default Off). Off is the native behavior.
+- Graphics registers `distant_detail` (Off/On, default On; the default is published at registration because a missing
+  `graphics.json` is saved without Load callbacks). Off is the native behavior.
 - On changes exactly two native distance results, each only for the call its own function makes (matched by the
   stack pointer of that frame, so nested calls in the child walk keep native values):
   - GeoCmd LOD nodes (`0x800DD214`, `0x800DD2E8`, `0x800DD37C`): `func_800EEB40` returns at most `1e-4`, so a
@@ -264,7 +265,7 @@ namespace RT64 {
 }
 ```
 - **Owner**: `install_interpolation_policy` (`include/tooie_menu_policy.h`) receives the persisted `interpolation` setting and invokes `RT64::requestHostEndpointCurrent(!enabled)`.
-- **Inert Guards**: All P09 transform interpolation guards are completely inert when `endpointCurrentActive()` is true (which is the default state when Interpolation is OFF).
+- **Inert Guards**: All P09 transform interpolation guards are completely inert when `endpointCurrentActive()` is true (the state while Interpolation is OFF).
 - **Environment Override**: `TOOIE_DIAG_RSP_FORCE_ENDPOINT_CURRENT` explicit non-empty value (first char `!= '0'`) forces CURRENT; explicit `"0"` enables interpolation. Unset or empty defers to the menu option.
 - **Forced Rate Flag**: `TOOIE_TEST_INTERPOLATION_FPS` accepts `60` or `120` to force Interpolation ON at that rate.
 - **Interpolation Matching & Guard Controls (P09)**:
@@ -346,8 +347,11 @@ after each submission used as much CPU as the old backend. GPU-bound desktop mac
 
 ### 4.1 Framerate Policy
 - **Framerate Policy Enforcement**:
-  - Interpolation OFF (default): Locked to Manual 30 (`kForcedRefreshRate = 30`). Framerate UI controls disabled with label "Locked to 30 FPS".
-  - Interpolation ON: Framerate controls enabled. Minimum framerate coerced to 60 FPS (or user-configured rate).
+  - Interpolation OFF: Locked to Manual 30 (`kForcedRefreshRate = 30`). Framerate UI controls disabled with label "Locked to 30 FPS".
+  - Interpolation ON (default, `kInterpolationDefaultOn`): Framerate controls enabled. Minimum framerate coerced to 60 FPS (or user-configured rate).
+  - Shipped defaults for a new `graphics.json`: Interpolation ON, Framerate `Manual` at 60 FPS (frontend default changed
+    from `Display` by `vendor/patches-local/recompfrontend-graphics-defaults-radio-wrap.patch`), MS Anti-Aliasing 2X
+    (frontend default; greyed out when the GPU lacks MSAA support), Distant Detail On. Existing files keep their values.
   - Dedicated 8-preset selector widget is not implemented.
 
 ### 4.2 Below-Native Presentation Decimation (REQ-GFX-07)

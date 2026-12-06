@@ -128,6 +128,9 @@ namespace recompui {
 
     Radio::Radio(ResourceId rid, Element *parent) : Container(rid, parent, FlexDirection::Row, JustifyContent::FlexStart, Events(EventType::Focus, EventType::Update, EventType::Enable)) {
         set_gap(24.0f);
+        set_row_gap(0.0f);
+        // Long option lists (e.g. game languages) wrap onto more rows instead of shrinking the labels on top of each other.
+        set_flex_wrap(FlexWrap::Wrap);
         set_align_items(AlignItems::FlexStart);
         // enable_focus();
         set_as_navigation_container(NavigationType::Horizontal);

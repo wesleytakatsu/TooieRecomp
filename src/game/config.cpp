@@ -338,15 +338,15 @@ static void add_graphics_options(recomp::config::Config &config) {
         }
     );
 
-    // Interpolation OFF (default) = native 30 cadence + CURRENT endpoint; ON = real intermediate frames.
-    // Persisted like any graphics option; missing/invalid values load as OFF. The policy keeps the refresh-rate
+    // Interpolation ON (default) = real intermediate frames; OFF = native 30 cadence + CURRENT endpoint.
+    // Persisted like any graphics option; missing/invalid values load as the default (ON). The policy keeps the refresh-rate
     // options coherent and hands the APPLIED state to RT64 (latched per workload, no restart, no setenv).
     config.add_bool_option(
         banjo::configkeys::graphics::interpolation,
         "Interpolation",
         "Generates intermediate frames between game updates (needs a refresh rate above 30 FPS; 60 is selected when needed). "
         "Off keeps the original 30 FPS cadence. <recomp-color warning>Experimental: animated parts can show glitches.</recomp-color>",
-        false
+        tooie_menu::kInterpolationDefaultOn
     );
     tooie_menu::install_interpolation_policy(
         []() -> recomp::config::Config& { return recompui::config::get_graphics_config(); },
@@ -406,6 +406,10 @@ static void set_control_defaults() {
     // R3 / T -> Debug Button | Dev Mode cheats, held with a D-pad direction
     set_default_mapping_for_controller(GameInput::DEBUG, { InputField::controller_digital(SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_RIGHTSTICK) });
     set_default_mapping_for_keyboard(GameInput::DEBUG, { InputField::keyboard(SDL_SCANCODE_T) });
+
+    // L3 / C -> Turbo Button | Dev Mode Turbo, held with A or B
+    set_default_mapping_for_controller(GameInput::TURBO, { InputField::controller_digital(SDL_GameControllerButton::SDL_CONTROLLER_BUTTON_LEFTSTICK) });
+    set_default_mapping_for_keyboard(GameInput::TURBO, { InputField::keyboard(SDL_SCANCODE_C) });
 }
 
 static void set_control_descriptions() {
@@ -428,6 +432,7 @@ static void set_control_descriptions() {
     recompinput::set_game_input_description(recompinput::GameInput::DPAD_LEFT, "Unused. Mods may use it for additional features.");
     recompinput::set_game_input_description(recompinput::GameInput::DPAD_RIGHT, "Unused. Mods may use it for additional features.");
     recompinput::set_game_input_description(recompinput::GameInput::DEBUG, "Hold it and press a D-Pad direction to use a Dev Mode cheat. Each cheat's direction is set in the Dev Mode tab, which must be unlocked first.");
+    recompinput::set_game_input_description(recompinput::GameInput::TURBO, "Hold it with A or B to repeat that button. Turn Turbo on and set its speed in the Dev Mode tab, which must be unlocked first.");
 }
 
 banjo::CutsceneAspectRatioMode banjo::get_cutscene_aspect_ratio_mode() {

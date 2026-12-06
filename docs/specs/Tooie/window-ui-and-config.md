@@ -3,7 +3,7 @@ title: "TooieRecomp Spec — Windowing, User Interface and Configuration"
 description: "Technical specification for SDL2 window lifecycle, graphics driver failure fallback, and RecompUI configuration integration in TooieRecomp."
 status: current
 area: "specs/Tooie"
-updated: 2026-11-22
+updated: 2026-12-06
 tags: [specs, tooierecomp, window, ui, config, vulkan, fallback, menu-policy, forced-refresh, resolution, dev-mode, warp]
 ---
 
@@ -46,14 +46,14 @@ RT64 Viewport & Swapchain Presentation
 | **REQ-WIN-06** | Configuration Persistence| Serializes settings as JSON and restores them on startup. | `IMPLEMENTED` |
 | **REQ-WIN-07** | Launcher Wordmark & UI | Host launcher renders restored vector wordmark and vendored UI assets. | `IMPLEMENTED` |
 | **REQ-WIN-08** | Aspect Ratio Auto-Resize | Selecting 4:3 or 16:9 in windowed mode resizes window on SDL event thread. | `IMPLEMENTED` |
-| **REQ-CFG-01** | Menu Policy Enforcement | Interpolation OFF enforces Manual 30; ON unlocks user framerate controls. | `IMPLEMENTED` |
+| **REQ-CFG-01** | Menu Policy Enforcement | Interpolation OFF enforces Manual 30; ON (default) unlocks user framerate controls. | `IMPLEMENTED` |
 | **REQ-CFG-02** | Resolution Scaling | Exposes `Original3x` and `Original4x` in UI and config serialization. | `IMPLEMENTED` |
 | **REQ-CFG-03** | Object Distance | Graphics enum Original/2x/4x/Unlimited; applied on Load/Apply, persisted in `graphics.json`, default Original. Experimental behavior and limits: [[graphics-and-presentation#3.1.1 Object distance]]. | `EXPERIMENTAL` |
-| **REQ-CFG-07** | Distant Detail | Graphics enum Off/On, key `distant_detail` in `graphics.json`, default Off (missing or invalid values load Off). Applied on Load and Apply, live, no restart (`src/game/tooie_distant_detail_config.cpp`, `include/tooie_distant_detail.h`). Behavior: [[graphics-and-presentation]] REQ-GFX-14. | `EXPERIMENTAL` |
+| **REQ-CFG-07** | Distant Detail | Graphics enum Off/On, key `distant_detail` in `graphics.json`, default On (missing or invalid values load On). Applied on Load and Apply, live, no restart (`src/game/tooie_distant_detail_config.cpp`, `include/tooie_distant_detail.h`). Behavior: [[graphics-and-presentation]] REQ-GFX-14. | `EXPERIMENTAL` |
 | **REQ-CFG-05** | Texture Streaming | Graphics enum Off/Minimum/Low/Medium/High/Maximum, key `texture_streaming` in `graphics.json`, default Off (missing or invalid values load Off). Applied on Load and Apply (not on unapplied UI changes), live, no restart (`src/game/tooie_texture_streaming_config.cpp`, `include/tooie_texture_streaming.h`). Behavior: [[graphics-and-presentation]] REQ-GFX-13. | `EXPERIMENTAL` |
 | **REQ-CFG-06** | Materials | Graphics enum Off/On/Relief View (keys `Off`/`On`/`ReliefView`), key `materials` in `graphics.json`, default Off. Applied on Load and Apply through `RT64::requestMaterials` (0/1/2); turning it on or off also reloads the texture packs, since material maps load with them; no restart. Compiled only when the renderer has `hle/rt64_host_materials.h` (TK64 materials; the vendored `lib/rt64` does not yet), so the option is absent otherwise. Right below, **Materials Depth**: percent slider 0–400 (step 10, default 100), key `materials_strength`, disabled while Materials is Off, sent as `RT64::requestMaterialStrength(percent / 100)` on Load and Apply. Only D3D12/Vulkan render it (`src/game/tooie_materials_config.cpp`, `include/tooie_materials.h`; contract: TK64 `docs/specs/materials.md`). | `EXPERIMENTAL` |
 | **REQ-CFG-04** | Expanded Memory | General option Off/On (default Off), key `expanded_memory` in `general.json`. Latched once per process at config finish; live changes notify "Restart the game to apply". Kill switch: `TOOIE_TEST_EXPANDED_HEAP=0`. | `EXPERIMENTAL` |
-| **REQ-DEV-01** | Dev Mode tab | ESC menu tab locked behind an accepted warning; Warp saves, renames, deletes and teleports to player positions; Cheats are triggered by the Debug Button plus a D-pad direction. | `IMPLEMENTED` |
+| **REQ-DEV-01** | Dev Mode tab | ESC menu tab locked behind an accepted warning; Warp saves, renames, deletes and teleports to player positions; Cheats are triggered by the Debug Button plus a D-pad direction; Turbo repeats A/B while the Turbo Button is held. | `IMPLEMENTED` (Turbo: in-game check pending) |
 
 ---
 
@@ -105,6 +105,7 @@ namespace tooie_error {
 ```cpp
 namespace tooie_menu {
     constexpr uint32_t kForcedRefreshRate = 30;
+    constexpr bool kInterpolationDefaultOn = true;
     constexpr uint32_t kInterpolationDefaultRate = 60;
 
     struct WindowSize {
@@ -140,8 +141,10 @@ Configuration files are stored under `<config_path>/` (on Windows: `%LOCALAPPDAT
   - `wm_option`: `Windowed` or `Fullscreen`. F11 / Alt+Enter commits and saves the new mode immediately, so the
     next launch restores it. The shortcut writes committed graphics values only; unrelated pending edits remain
     pending until Apply. Menu changes retain their Apply/Discard workflow.
-  - `rr_option` & `rr_manual_value`: Locked to Manual 30 while `interpolation` is false; unlocked when `interpolation` is true.
-  - `interpolation`: Boolean (default `false`). When false, forces CURRENT endpoint fallback; when true, unlocks high-framerate interpolation.
+  - `rr_option` & `rr_manual_value`: default `Manual` / `60`. Locked to Manual 30 while `interpolation` is false; unlocked when `interpolation` is true.
+  - `msaa_option`: `None`, `MSAA2X` (default), `MSAA4X`; levels the GPU cannot do are greyed out.
+  - `distant_detail`: `Off` / `On` (default `On`).
+  - `interpolation`: Boolean (default `true`; missing or invalid values load `true`). When false, forces CURRENT endpoint fallback; when true, unlocks high-framerate interpolation.
   - `show_fps_counter`: Boolean toggle for top-left present FPS counter.
   - Hidden options: `api_option`, `hpfb_option`, `developer_mode`.
 - **controls.json**: Controller mapping profiles, bindings, and `players` array persisting per-slot assignments
@@ -156,8 +159,10 @@ Configuration files are stored under `<config_path>/` (on Windows: `%LOCALAPPDAT
   initialisation (`tooie_memory::finish_config`, before the game boots). Changing it while running saves the configuration
   only; when the saved value differs from the latched one, the option description shows "Restart the game to apply"
   (matching the Graphics API mechanism). Kill switch: `TOOIE_TEST_EXPANDED_HEAP=0` forces the native heap regardless of config.
-  `language` ("Game Language", `English`/`PortugueseBrazil`/`French`/`German`/`Spanish`, default `English`): labels are
-  stored pre-uppercased because the menu's uppercase transform does not handle accented letters. A change callback
+  `language` ("Game Language", `English`/`PortugueseBrazil`/`French`/`German`/`Spanish`/`Italian`/`Japanese`, default
+  `English`): labels are stored pre-uppercased because the menu's uppercase transform does not handle accented letters.
+  Radio options wrap onto extra rows when they do not fit (`recompfrontend-graphics-defaults-radio-wrap.patch`), so
+  long lists such as this one never overlap. A change callback
   (`tooie_language_import_ui::on_language_change`) validates the installed language files and restores the previous
   setting on failure. pt-BR/FR/DE/ES load from `assets/languages/*.tlpb`, without a European-ROM dialog; data is applied at
   ROM load, so a change made while the game runs takes effect after a restart. See [language packs](language-packs.md).
@@ -167,9 +172,10 @@ Configuration files are stored under `<config_path>/` (on Windows: `%LOCALAPPDAT
   deletes one.
 - **dev_cheats.json**: Dev Mode cheat settings (section 4.5), `{"version": 1, "fly": {"enabled", "direction"},
   "blaster": {"enabled", "direction"}, "two_players": false, "character_menu": true,
-  "character_menu_direction": "down"}` with `direction` one of `up`, `down`, `left`, `right`;
-  written when a cheat, its direction or the experimental two-player option changes. A missing or malformed setting
-  keeps its default (cheats and two players off; Fly up, Blaster right).
+  "character_menu_direction": "down", "turbo": false, "turbo_rate": 5}` with `direction` one of `up`, `down`, `left`,
+  `right`; written when a cheat, its direction, Turbo or the experimental two-player option changes. A missing or
+  malformed setting keeps its default (cheats, Turbo and two players off; Fly up, Blaster right; Turbo 5 per second);
+  `turbo_rate` is clamped to 1–10.
 
 ### 4.2 Invariants & Operational Boundaries
 1. **Config Pointer Safety**:
@@ -271,6 +277,18 @@ that change the game's state directly.
   reaches the N64 controller, but a physical button bound to it keeps its other bindings (R3 is also N64 L by default).
   `recompinput::profiles::get_game_input_held` reads it with the issuing player's N64 input profile. Physical R3 is also
   accepted directly for the selector and Fly/Blaster shortcuts, including profiles without a Debug Button binding.
+- **Turbo Button**: a second `recompinput` input (`GameInput::TURBO`, patch `recompfrontend-turbo-input`), bound in
+  Controls; defaults L3 on a controller and C on the keyboard. It never reaches the N64 controller.
+- **Shortcut hints**: each cheat, the character selector and Turbo show one line per device, built from Player 1's
+  first binding in Controls (promptfont glyphs), e.g. `Controller: R3 + D-pad Up` and `Keyboard: T + I`. Changing a
+  direction updates its hint in place; an unbound modifier reads "assign the button in Controls".
+- **Turbo** (section between Cheats and Character selection): a switch (`turbo`, default off) and a speed selector of
+  1–10 presses per second (`turbo_rate`, default 5). While Dev Mode is unlocked and Turbo is on, holding the Turbo
+  Button with A or B makes that button alternate pressed/released at the chosen rate, half of each cycle pressed,
+  starting pressed. Other buttons pass through; releasing the Turbo Button or the button returns it to normal. Applied
+  per controller in the input callback (`src/main/main.cpp`, `tooie_dev_cheats::apply_turbo`), after the character
+  selector, using wall-clock time; 10 per second keeps each half cycle at least one game frame. Not applied while the
+  host menus disable game input. Host test: `tests/tooie_dev_cheats_test.cpp` (cycle, clamping, gate, per controller).
 - **Cheats** (below Warp after unlocking): one line per cheat with a switch, its name and a D-pad direction selector.
   Holding the Debug Button and pressing that direction triggers the cheat once per press, only while the tab is
   unlocked in this session and the cheat is switched on (`tooie_dev_cheats`, `src/game/tooie_dev_cheats.cpp`; chord,

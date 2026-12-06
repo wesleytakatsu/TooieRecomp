@@ -1,7 +1,9 @@
 #include "tooie_dev_cheats.h"
 #include "tooie_story_coop.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -20,6 +22,9 @@ Settings current_settings;
 std::atomic<bool> unlocked{false};
 std::array<std::array<std::atomic<bool>, kCheatCount>, kPlayerCount> requests{};
 std::array<Chord, kPlayerCount> player_chords; // only touched by the input callback
+std::array<Turbo, kControllerCount> controller_turbo; // only touched by the input callback
+
+unsigned clamp_rate(unsigned rate) { return std::clamp(rate, kTurboRateMin, kTurboRateMax); }
 
 // Banjo and Kazooie standing or walking: the states seen before a flight pad takeoff and before the game switched the
 // Breegull Blaster on.
@@ -111,6 +116,21 @@ uint16_t Chord::step(bool debug_held, uint16_t buttons) {
     return debug_held ? pressed : 0;
 }
 
+uint16_t Turbo::step(bool turbo_held, uint16_t buttons, double seconds, unsigned rate) {
+    const uint16_t target = turbo_held ? (buttons & kTurboButtons) : 0;
+    if (target == 0) {
+        active = 0;
+        return buttons;
+    }
+    if ((active == 0) || !std::isfinite(seconds) || (seconds < start)) {
+        start = seconds;
+    }
+    active = target;
+    const double phase = (seconds - start) * double(clamp_rate(rate));
+    const bool pressed = (phase - std::floor(phase)) < 0.5;
+    return pressed ? buttons : uint16_t(buttons & ~target);
+}
+
 Settings settings() {
     std::lock_guard lock(settings_mutex);
     return current_settings;
@@ -120,6 +140,7 @@ void set_settings(const Settings& settings) {
     {
         std::lock_guard lock(settings_mutex);
         current_settings = settings;
+        current_settings.turbo_rate = clamp_rate(settings.turbo_rate);
     }
     reset_requests();
 }
@@ -145,6 +166,13 @@ void on_player_input(int player, bool debug_held, uint16_t buttons) {
             requests[player][i] = true;
         }
     }
+}
+
+uint16_t apply_turbo(int controller, bool turbo_held, uint16_t buttons, double seconds) {
+    if (controller < 0 || controller >= kControllerCount) return buttons;
+    const Settings current = settings();
+    const bool on = unlocked && current.turbo;
+    return controller_turbo[controller].step(on && turbo_held, buttons, seconds, current.turbo_rate);
 }
 
 bool take_request(int player, Cheat cheat) {
@@ -199,6 +227,12 @@ Settings parse_settings(const std::string& json_text) {
         result.character_menu_direction = direction_from_name(root["character_menu_direction"].get<std::string>())
             .value_or(result.character_menu_direction);
     }
+    if (root.contains("turbo") && root["turbo"].is_boolean()) {
+        result.turbo = root["turbo"].get<bool>();
+    }
+    if (root.contains("turbo_rate") && root["turbo_rate"].is_number_integer()) {
+        result.turbo_rate = clamp_rate(unsigned(std::clamp<int64_t>(root["turbo_rate"].get<int64_t>(), 0, 1000)));
+    }
 
     return result;
 }
@@ -213,6 +247,8 @@ std::string serialize_settings(const Settings& settings) {
     root["two_players"] = settings.two_players;
     root["character_menu"] = settings.character_menu;
     root["character_menu_direction"] = direction_name(settings.character_menu_direction);
+    root["turbo"] = settings.turbo;
+    root["turbo_rate"] = clamp_rate(settings.turbo_rate);
     return root.dump(2) + "\n";
 }
 
