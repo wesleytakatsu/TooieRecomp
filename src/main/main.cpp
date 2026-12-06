@@ -98,7 +98,7 @@ extern char** environ;
 
 #include "stb/stb_image.h"
 
-const std::string version_string = "0.1.8";
+const std::string version_string = "0.1.9";
 
 namespace {
 
@@ -1172,6 +1172,14 @@ int main(int argc, char** argv) {
             tooie_dev_cheats::on_player_input(shortcut_player, !forms_input && debug_held, shortcut_buttons);
         }
         if (forms_input) { *buttons = 0; *x = 0; *y = 0; }
+        if (buttons != nullptr) {
+            // Dev Mode Turbo: the Turbo Button (L3 / C by default) held with A or B repeats that button.
+            const bool turbo_held = !forms_input && !recompinput::game_input_disabled() &&
+                recompinput::profiles::get_game_input_held(controller, recompinput::GameInput::TURBO);
+            const double turbo_time =
+                std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            *buttons = tooie_dev_cheats::apply_turbo(controller, turbo_held, *buttons, turbo_time);
+        }
         const bool camera_blocked = !ok || forms_input || recompinput::game_input_disabled();
         tooie_analog_camera::Axes camera_axes;
         if (reserve_camera && !camera_blocked) {

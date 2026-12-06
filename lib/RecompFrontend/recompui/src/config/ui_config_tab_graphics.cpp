@@ -302,7 +302,7 @@ namespace recompui {
                 "Framerate",
                 get_framerate_text(60),
                 refresh_rate_options,
-                ultramodern::renderer::RefreshRate::Display
+                ultramodern::renderer::RefreshRate::Manual
             );
 
             config.add_number_option(

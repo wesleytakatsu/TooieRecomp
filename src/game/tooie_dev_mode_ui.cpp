@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <array>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -18,6 +20,8 @@
 #include "elements/ui_toggle.h"
 #include "util/file.h"
 #include "recompinput/input_state.h"
+#include "recompinput/profiles.h"
+#include "recompinput/recompinput.h"
 #include <RmlUi/Core/Event.h>
 #include <RmlUi/Core/Input.h>
 
@@ -539,6 +543,83 @@ void direction_picker(ContextId context, Element* line, tooie_dev_cheats::Direct
     });
 }
 
+using recompinput::GameInput;
+using recompinput::InputDevice;
+constexpr std::array<InputDevice, 2> kHintDevices = {InputDevice::Controller, InputDevice::Keyboard};
+
+// Player 1's first binding of an input on one device, as a promptfont glyph; empty when unbound.
+std::string first_binding(GameInput input, InputDevice device) {
+    const int profile = recompinput::profiles::get_input_profile_for_player(0, device);
+    if (profile < 0) return {};
+    for (size_t i = 0; i < recompinput::num_bindings_per_input; ++i) {
+        const auto& field = recompinput::profiles::get_input_binding(profile, input, i);
+        if (!field.is_empty()) return field.to_string();
+    }
+    return {};
+}
+
+GameInput dpad_input(tooie_dev_cheats::Direction direction) {
+    switch (direction) {
+    case tooie_dev_cheats::Direction::Up: return GameInput::DPAD_UP;
+    case tooie_dev_cheats::Direction::Down: return GameInput::DPAD_DOWN;
+    case tooie_dev_cheats::Direction::Left: return GameInput::DPAD_LEFT;
+    case tooie_dev_cheats::Direction::Right: return GameInput::DPAD_RIGHT;
+    }
+    return GameInput::DPAD_UP;
+}
+
+Label* hint_text(ContextId context, Element* line, const char* text) {
+    auto* label = context.create_element<Label>(line, text, theme::Typography::LabelSM);
+    label->set_color(theme::color::TextDim);
+    return label;
+}
+
+Label* hint_glyph(ContextId context, Element* line, const std::string& glyph) {
+    auto* label = context.create_element<Label>(line, glyph, theme::Typography::LabelSM);
+    label->set_font_family("promptfont");
+    label->set_font_style(FontStyle::Normal);
+    label->set_font_weight(400);
+    return label;
+}
+
+// The glyphs of the first key after the modifier, per device, so a direction change can update them in place.
+using HintKeys = std::array<Label*, kHintDevices.size()>;
+
+// "Controller: <modifier> + <key>    Keyboard: <modifier> + <key>", from Player 1's current bindings in Controls.
+HintKeys shortcut_hint(ContextId context, Element* parent, GameInput modifier, const std::vector<GameInput>& keys) {
+    HintKeys first_keys{};
+    Element* hints = row(context, parent, 24.0f);
+    hints->set_flex_wrap(FlexWrap::Wrap);
+    for (size_t d = 0; d < kHintDevices.size(); ++d) {
+        const InputDevice device = kHintDevices[d];
+        Element* line = context.create_element<Element>(hints);
+        line->set_display(Display::Flex);
+        line->set_flex_direction(FlexDirection::Row);
+        line->set_align_items(AlignItems::Center);
+        line->set_gap(6.0f);
+        hint_text(context, line, device == InputDevice::Controller ? "Controller:" : "Keyboard:");
+        const std::string held = first_binding(modifier, device);
+        if (held.empty()) {
+            hint_text(context, line, "assign the button in Controls");
+            continue;
+        }
+        hint_glyph(context, line, held);
+        hint_text(context, line, "+");
+        for (size_t k = 0; k < keys.size(); ++k) {
+            if (k != 0) hint_text(context, line, "or");
+            Label* key = hint_glyph(context, line, first_binding(keys[k], device));
+            if (k == 0) first_keys[d] = key;
+        }
+    }
+    return first_keys;
+}
+
+void update_hint(const HintKeys& keys, GameInput input) {
+    for (size_t d = 0; d < kHintDevices.size(); ++d) {
+        if (keys[d] != nullptr) keys[d]->set_text(first_binding(input, kHintDevices[d]));
+    }
+}
+
 void build_cheat_row(ContextId context, Element* root, tooie_dev_cheats::Cheat cheat,
     const char* title, const char* description) {
     const auto settings = tooie_dev_cheats::settings()[cheat];
@@ -554,18 +635,22 @@ void build_cheat_row(ContextId context, Element* root, tooie_dev_cheats::Cheat c
         store_cheats(changed);
     });
     option_description(context, line, title, description);
-    direction_picker(context, line, settings.direction, [cheat](tooie_dev_cheats::Direction direction) {
+    auto keys = std::make_shared<HintKeys>();
+    direction_picker(context, line, settings.direction, [cheat, keys](tooie_dev_cheats::Direction direction) {
         auto changed = tooie_dev_cheats::settings();
         changed[cheat].direction = direction;
         store_cheats(changed);
+        update_hint(*keys, dpad_input(direction));
     });
+    *keys = shortcut_hint(context, card, GameInput::DEBUG, {dpad_input(settings.direction)});
 }
 
 void build_cheats(ContextId context, Element* root) {
     ensure_cheats_loaded();
     context.create_element<Label>(root, "Cheats", theme::Typography::Header3);
     context.create_element<Label>(root,
-        "Hold R3 or your Debug Button + the selected direction. Each shortcut controls your own player.",
+        "Hold the Debug Button and press the selected direction. Each shortcut controls your own player. "
+        "Keys below are Player 1's bindings from Controls; on a controller, R3 always works as the Debug Button.",
         theme::Typography::LabelSM);
     build_cheat_row(context, root, tooie_dev_cheats::Cheat::Fly, "Fly", "Take off as from a flight pad.");
     build_cheat_row(context, root, tooie_dev_cheats::Cheat::Blaster, "Breegull Blaster", "Switch first-person mode on or off.");
@@ -586,11 +671,14 @@ void build_character_selection(ContextId context, Element* root) {
         store_cheats(changed);
     });
     option_description(context, line, "Enable character selection", "Choose a form independently for each player.");
-    direction_picker(context, line, settings.character_menu_direction, [](tooie_dev_cheats::Direction direction) {
+    auto keys = std::make_shared<HintKeys>();
+    direction_picker(context, line, settings.character_menu_direction, [keys](tooie_dev_cheats::Direction direction) {
         auto changed = tooie_dev_cheats::settings();
         changed.character_menu_direction = direction;
         store_cheats(changed);
+        update_hint(*keys, dpad_input(direction));
     });
+    *keys = shortcut_hint(context, card, GameInput::DEBUG, {dpad_input(settings.character_menu_direction)});
     context.create_element<Label>(card, "D-pad / stick: select    A: transform    B: cancel", theme::Typography::LabelSM);
 
     const auto states = tooie_dev_forms::menus().snapshot();
@@ -621,6 +709,40 @@ void build_character_selection(ContextId context, Element* root) {
         "Opening returns to the game and enables selection. The player must be active. "
         "This shortcut takes priority if another cheat uses the same direction.", theme::Typography::LabelSM);
     hint->set_color(theme::color::TextDim);
+}
+
+void build_turbo(ContextId context, Element* root) {
+    const auto settings = tooie_dev_cheats::settings();
+    context.create_element<Label>(root, "Turbo", theme::Typography::Header3);
+    Element* card = option_card(context, root);
+    Element* line = row(context, card, 16.0f);
+    line->set_flex_wrap(FlexWrap::Wrap);
+    Toggle* enabled = context.create_element<Toggle>(line, ToggleSize::Medium);
+    enabled->set_flex_shrink(0.0f);
+    enabled->set_checked(settings.turbo);
+    enabled->add_checked_callback([](bool checked) {
+        auto changed = tooie_dev_cheats::settings();
+        changed.turbo = checked;
+        store_cheats(changed);
+    });
+    option_description(context, line, "Turbo (A/B)",
+        "Hold the Turbo Button with A or B to press that button repeatedly. Release either one to stop.");
+    Element* picker = context.create_element<Element>(line);
+    picker->set_flex(0.0f, 0.0f, 224.0f, Unit::Dp);
+    picker->set_width(224.0f);
+    std::vector<SelectOption> options;
+    for (unsigned rate = tooie_dev_cheats::kTurboRateMin; rate <= tooie_dev_cheats::kTurboRateMax; ++rate) {
+        options.emplace_back(std::to_string(rate) + " per second", std::to_string(rate));
+    }
+    auto* select = context.create_element<Select>(picker, options, std::to_string(settings.turbo_rate));
+    select->set_width(100.0f, Unit::Percent);
+    select->set_padding_right(48.0f);
+    select->add_change_callback([](SelectOption& option, int) {
+        auto changed = tooie_dev_cheats::settings();
+        changed.turbo_rate = unsigned(std::stoul(option.value));
+        store_cheats(changed);
+    });
+    shortcut_hint(context, card, GameInput::TURBO, {GameInput::A, GameInput::B});
 }
 
 void build_experimental(ContextId context, Element* root) {
@@ -683,6 +805,7 @@ void build_contents(ContextId context, Element* root) {
     }
 
     build_cheats(context, root);
+    build_turbo(context, root);
     build_character_selection(context, root);
     build_experimental(context, root);
 
@@ -695,7 +818,12 @@ class DevModeView : public Element {
     int focus_delay = 0; // updates left before focus_target is laid out and can take focus
 
     void build() {
-        build_contents(get_current_context(), this);
+        // The view scrolls; its content keeps its natural height. As direct flex children of this fixed-height column,
+        // the sections would shrink and overlap once they no longer fit.
+        ContextId context = get_current_context();
+        Element* content = column(context, this, 16.0f);
+        content->set_flex_shrink(0.0f);
+        build_contents(context, content);
         if (g_state.focus_target != nullptr) {
             focus_delay = 2;
             queue_update();

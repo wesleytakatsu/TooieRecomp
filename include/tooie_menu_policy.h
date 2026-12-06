@@ -65,9 +65,10 @@ inline double take_window_aspect_request() {
     return window_aspect_request_slot().exchange(0.0, std::memory_order_acq_rel);
 }
 
-// Interpolation policy. OFF (default, legacy/invalid configs): presentation is Manual/kForcedRefreshRate, the native
-// cadence, and the refresh-rate controls are locked. ON: the controls unlock; a stored rate that would not generate
-// intermediate frames (Original, or Manual at/below native) becomes Manual/kInterpolationDefaultRate.
+// Interpolation policy. OFF: presentation is Manual/kForcedRefreshRate, the native cadence, and the refresh-rate
+// controls are locked. ON (default; also missing/invalid values): the controls unlock; a stored rate that would not
+// generate intermediate frames (Original, or Manual at/below native) becomes Manual/kInterpolationDefaultRate.
+constexpr bool kInterpolationDefaultOn = true;
 constexpr uint32_t kInterpolationDefaultRate = 60;
 
 struct RefreshChoice {

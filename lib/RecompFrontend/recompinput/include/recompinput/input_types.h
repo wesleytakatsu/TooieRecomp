@@ -39,7 +39,8 @@ namespace recompinput {
 
     // Inputs read by the game project itself; they never reach the N64 controller.
     #define DEFINE_EXTRA_INPUTS() \
-        DEFINE_INPUT(DEBUG, 0, "Debug Button")
+        DEFINE_INPUT(DEBUG, 0, "Debug Button") \
+        DEFINE_INPUT(TURBO, 0, "Turbo Button")
 
     #define DEFINE_ALL_INPUTS() \
         DEFINE_N64_AXIS_INPUTS() \

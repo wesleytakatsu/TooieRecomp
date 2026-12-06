@@ -19,7 +19,7 @@ validação pendente na spec de testes. Não há plano de execução ativo na ra
 
 | Área | Estado | Referência |
 | --- | --- | --- |
-| Build standalone (vendorizado, kit-free) | Linux e Windows 11 x64 nativo; `VENDOR VERIFY OK` (59 patches, 2026-11-22) | [[specs/Tooie/build-and-generator]], [[specs/Tooie/packaging-and-dependencies]] |
+| Build standalone (vendorizado, kit-free) | Linux e Windows 11 x64 nativo; `VENDOR VERIFY OK` (61 patches, 2026-12-06) | [[specs/Tooie/build-and-generator]], [[specs/Tooie/packaging-and-dependencies]] |
 | ROM / extração | ROM canônica `Banjo-Tooie (USA).z64` (privada, git-ignored) → imagem descomprimida exigida pelo launcher | [[specs/Tooie/asset-and-licensing-manifest]] |
 | Runtime e overlays | dispatch de syscalls de overlay, `ovl_load`/`ovl_unload` host-aware; dedupe de `loaded_sections`; faixa de descarga limitada a `0x80800000` e sem `exit` em descarga parcial (crash nas trocas de mapa, corrigido 2026-11-17, testado pelo usuário no Windows); callback `on_rom_loaded` no librecomp | [[specs/Tooie/runtime-and-overlays]] |
 | Áudio | `n_aspMain` + fila de saída corrigida; BGM controlável; protótipo nativo de ZIP `audio.json`; usuário testou por cópia na pasta mods e logs confirmam os três MP3s; camadas superfície/água sincronizadas host-testadas e com relato positivo do usuário no Windows; instalação pela UI exige tela inicial | [[specs/Tooie/audio-system]], [[specs/Tooie/modding-and-extensions]] |
@@ -33,7 +33,7 @@ validação pendente na spec de testes. Não há plano de execução ativo na ra
 | Modding | `.rtz` e ZIP original com raiz interna RT64; cópia manual, instalação pela interface e ativação/desativação de BT Reloaded 0.1.1 validadas pelo usuário no Windows (2026-10-30); Linux e reordenação `NOT_RUN`; resto da API herdado e não validado | [[specs/Tooie/modding-and-extensions]] |
 | Dev Mode (menu ESC) | aba com aviso a aceitar; `Warp` salva, renomeia, exclui e teleporta para posições (`dev_warps.json`), inclusive entre mapas pelo `gcgoto` do jogo (posiciona 2 s depois de a fase nova carregar); validado nos demos e com save real no Windows pelo usuário; salvar com o jogo pausado (Start) `NOT_RUN`. `Cheats`: Debug Button (entrada nova dos controles, padrão R3/T) + direção do D-pad escolhida por cheat (`dev_cheats.json`); cheats `Fly` (estado de decolagem `0x23` do pad de voo) e `Breegull Blaster` (liga com `0xC8`, desliga com `0xC9` e recarrega o modelo), validados pelo usuário no Windows (2026-10-30); o Warp não anda com o Blaster ligado. Navegação do modal Warp presa ao modal (cima/baixo: posições; lados: Teleport/Rename/Delete; rolagem segue o foco; alavanca direita rola; Back/B fecha o modal; patch `recompfrontend-ui-scroll-top`): build e testes Windows, teste no jogo `PENDING_USER` | [[specs/Tooie/window-ui-and-config]], [[reverse-engineering/systems/warp-and-player-position]] |
 | Memória expandida | General > Expanded Memory (experimental), padrão Off, vale após reiniciar; heap do jogo em `0x8080C000..0x81000000` (~7.95 MiB). Distância 2x/4x/Ilimitada exige a opção ativa; guarda de memória livre 768/256 KiB; co-op de história força distância Original. Witchyworld com Ilimitado e co-op validados pelo usuário no Windows (2026-11-09); Linux/PortMaster `NOT_RUN` | [[specs/Tooie/runtime-and-overlays#3.4 Guest heap layout and expansion]], [[specs/Tooie/window-ui-and-config]], [[specs/Tooie/graphics-and-presentation#3.1.1 Object distance]], [[reverse-engineering/systems/guest-heap]] |
-| Detalhe distante | Graphics > Distant Detail (experimental), padrão Off: modelos longe da câmera mantêm o nível de detalhe próximo (nós de LOD do GeoCmd e modelo do jogador). Não muda distância de desenho. Ganchos conferidos no demo; usuário confirmou o Banjo detalhado de longe (Windows, 2026-11-11); outros mapas/objetos e Linux `NOT_RUN` | [[specs/Tooie/graphics-and-presentation#Distant detail]] |
+| Detalhe distante | Graphics > Distant Detail (experimental), padrão On desde 2026-12-06: modelos longe da câmera mantêm o nível de detalhe próximo (nós de LOD do GeoCmd e modelo do jogador). Não muda distância de desenho. Ganchos conferidos no demo; usuário confirmou o Banjo detalhado de longe (Windows, 2026-11-11); outros mapas/objetos e Linux `NOT_RUN` | [[specs/Tooie/graphics-and-presentation#Distant detail]] |
 | Testes | Windows `Build-Tooie.ps1 -Stage Test`: 37 obrigatórios (inclui memória expandida, câmera analógica/entrada SDL real, bounds do RSP, bancos de recarga P/V, distância de objetos, 5 de idioma, regressões de projeção/Glowbo/IA/menu de viagem e Win32 `rt64_hidden_window_test`); Linux `build_linux.sh test`: 22/22 PASS em `0f7230a` (2026-11-07); remoto registra relato geral de funcionamento pelo usuário, sem matriz por API | [[specs/Tooie/testing-and-oracle]] |
 
 ## Idiomas em arquivos (2026-11-08)
@@ -180,6 +180,10 @@ validação pendente na spec de testes. Não há plano de execução ativo na ra
 
 ## Release
 
+- Versão `0.1.9`; pré-release Windows x64 e PortMaster
+  (https://github.com/wesleytakatsu/TooieRecomp/releases/tag/v0.1.9) em 2026-12-06: inversão em primeira pessoa e em
+  voo/nado (PR #24), Turbo e teclas dos atalhos no Dev Mode, novos padrões gráficos e idiomas sem sobreposição. Notas em
+  inglês e português: [[releases/v0.1.9]]. Windows: 38/38 + 15/15 testes, `VENDOR VERIFY OK` (61 patches).
 - Versão `0.1.8`; pré-release Windows x64 e PortMaster
   (https://github.com/wesleytakatsu/TooieRecomp/releases/tag/v0.1.8) em 2026-11-22, a partir da PR #23, que integrou
   todas as branches abertas (streaming de texturas da PR #22, ferramentas de materiais, Distant Detail, correção dos
@@ -334,6 +338,15 @@ validação pendente na spec de testes. Não há plano de execução ativo na ra
   nado e primeira pessoa (110 entradas na tabela de funções). Teste `tooie_stick_invert_test`. Usuário confirmou no
   Windows (2026-12-06); Invert X mantido por coerência/acessibilidade. Linux: `NOT_RUN`. HUD Placement continua desativado
   (o HUD do Tooie não é marcado para o RT64). Contrato: [[specs/Tooie/input-and-controllers#3.3.2 First-person and flying/swimming inversion]].
+- Dev Mode Turbo (2026-12-06): Turbo Button (`GameInput::TURBO`, L3 / C por padrão, patch `recompfrontend-turbo-input`)
+  segurado com A ou B repete o botão 1–10 vezes por segundo (padrão 5, desligado por padrão). A aba Dev Mode mostra
+  para cada atalho a tecla do controle e do teclado do Jogador 1 (ex.: T + I para Voar). Teste em
+  `tooie_dev_cheats_test`. No jogo: `NOT_RUN`. Contrato: [[specs/Tooie/window-ui-and-config#4.5 Dev Mode Tab]].
+- Padrões gráficos (2026-12-06, pedido do usuário): `graphics.json` novo nasce com Interpolation On, Framerate Manual 60,
+  MSAA 2X (já era o padrão) e Distant Detail On; arquivos existentes mantêm seus valores, exceto configs antigas sem a
+  chave `interpolation`, que agora carregam On. Patch `recompfrontend-graphics-defaults-radio-wrap` (padrão Manual do
+  Framerate e quebra de linha nas opções de rádio, que corrige os idiomas sobrepostos em General). Teste
+  `tooie_menu_config_test`. Conferência visual pelo usuário: `NOT_RUN`.
   Guarda atual do guest é refeita antes de mover; entrada host usa a última elegibilidade publicada por jogador.
   Sem novos logs/contadores no jogo. Regressões permanentes fora do executável; cobertura sintética não comprova
   sensação visual, colisão real ou todos os desafios/transformações. Usuário confirmou o funcionamento no Windows
