@@ -3,7 +3,7 @@ title: "TooieRecomp Spec — Windowing, User Interface and Configuration"
 description: "Technical specification for SDL2 window lifecycle, graphics driver failure fallback, and RecompUI configuration integration in TooieRecomp."
 status: current
 area: "specs/Tooie"
-updated: 2026-11-09
+updated: 2026-11-22
 tags: [specs, tooierecomp, window, ui, config, vulkan, fallback, menu-policy, forced-refresh, resolution, dev-mode, warp]
 ---
 
@@ -202,7 +202,8 @@ Configuration files are stored under `<config_path>/` (on Windows: `%LOCALAPPDAT
   Analog Camera defaults Off; sensitivity 1–10 defaults 3. Inversion keeps its existing X default and saved values.
   Logical Z restores C bindings; special-camera contexts remain native. Settings are shared, input/camera state is
   per player, including experimental split screen. See [input contract](input-and-controllers.md#331-analog-camera).
-- `first_person_invert_mode`, `flying_and_swimming_invert_mode`: Disabled (`UI_DISABLED`).
+- `first_person_invert_mode`, `flying_and_swimming_invert_mode`: Available in General (default Invert Y = native).
+  See [input contract](input-and-controllers.md#332-first-person-and-flyingswimming-inversion).
 - `cutscene_aspect_ratio_mode`: Disabled (`UI_DISABLED`).
 - `hr_option`: HUD placement option disabled (`UI_DISABLED`).
 

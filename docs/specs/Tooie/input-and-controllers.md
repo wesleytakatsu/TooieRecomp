@@ -3,7 +3,7 @@ title: "TooieRecomp Spec — Input and Controller Subsystem"
 description: "Technical specification for SDL2 controller mapping, stick-angle thunk override (80013B70), input helper contracts (800979D8), and attract playback."
 status: current
 area: "specs/Tooie"
-updated: 2026-11-02
+updated: 2026-12-06
 tags: [specs, tooierecomp, input, controller, sdl2, stick-angle, demo]
 ---
 
@@ -43,7 +43,7 @@ Banjo-Tooie Player Physics & Attract Demo Engine
 | **REQ-INP-03** | Bidirectional Input | WASD keyboard and analog sticks navigate in all directions without quadrant bias. | `IMPLEMENTED` |
 | **REQ-INP-04** | Input Helper Contract | `0x800979D8` evaluates held state and ring buffer `0x800BCE84`. | `IMPLEMENTED` |
 | **REQ-INP-05** | Attract Parity | Attract sequences serve as regression detection suite. | `PARTIAL` |
-| **REQ-INP-06** | Camera Controls | Proportional third-person right-stick camera, logical Z+C priority and per-player ownership. | `IMPLEMENTED`; Windows user-validated. First-person/flying inversion remains unavailable; Linux pending. |
+| **REQ-INP-06** | Camera Controls | Proportional third-person right-stick camera, logical Z+C priority and per-player ownership. | `IMPLEMENTED`; Windows user-validated. First-person and flying/swimming inversion `IMPLEMENTED`, Windows user-validated; Linux pending. |
 | **REQ-INP-07** | Local Multiplayer (up to 4) | 4-slot controller/keyboard routing, per-player profiles, and N64 port policy. | `IMPLEMENTED` (Windows, user-validated; Linux pending) |
 
 ---
@@ -120,6 +120,25 @@ exhaustive map/transformation/minigame coverage. The user confirmed the feature 
 limited to the cases tested; the first-person zoom adjustment was also confirmed on Windows (2026-11-02).
 Linux: `NOT_RUN`.
 Native contracts: [camera controls](../../reverse-engineering/systems/camera-controls.md).
+
+### 3.3.2 First-person and flying/swimming inversion
+
+General -> **Invert First Person View** and **Invert Flying & Swimming** (None/X/Y/Both, default Y) flip the
+left-stick axes the game reads for those controls. **Invert Y is the original control** (user-confirmed on Windows,
+2026-12-06), so the defaults and existing saves keep native behavior; any other
+value negates, relative to native, the axes where it differs from Y (None flips Y, X flips both, Both flips X).
+
+- The native readers `bastick_getX` (`8009EF28`) and `bastick_getY` (`8009EF34`) are wrapped in the function lookup.
+  They negate the value only inside a context scope; every other stick read (walking, climbing, menus) is unchanged.
+- Flying/swimming scope: thunks `_bafly_entrypoint_9/10`, `_baswim_entrypoint_11/12` and every entrypoint thunk of
+  `bsbfly`, `bskazfly`, `bsbeefly`, `bskaztorpedo` and `bssub`. First-person scope: every entrypoint thunk of
+  `bsfirstp`, `bafpctrl` and `baeggaim`. The innermost scope wins (aiming inside a flight state uses the
+  first-person option); `func_8009D088`, the only core reader, runs in a neutral scope.
+- Settings are shared by all players and apply immediately; the analog camera options are independent.
+
+Implementation: `tooie_stick_invert.cpp` (policy), `tooie_stick_invert_hook.cpp` (110 lookup entries, addresses
+checked against `RecompiledFuncs`), `config.cpp`. Host test: `tooie_stick_invert_test`. In-game: user confirmed on
+Windows (2026-12-06), limited to the cases tested. Linux: `NOT_RUN`. Native readers: [camera controls](../../reverse-engineering/systems/camera-controls.md#stick-readers-for-flight-swimming-and-first-person-proven-static-mips).
 
 ### 3.4 Local Multiplayer
 

@@ -1,6 +1,7 @@
 #include "tooie_expanded_memory.h"
 #include "banjo_config.h"
 #include "tooie_analog_camera.h"
+#include "tooie_stick_invert.h"
 #include "recompui/recompui.h"
 #include "recompui/config.h"
 #include "recompinput/recompinput.h"
@@ -39,6 +40,23 @@
 #elif defined(__APPLE__)
 #include "apple/rt64_apple.h"
 #endif
+
+// Config's missing-file path saves defaults without invoking Load callbacks, so publish the loaded values too.
+static void install_stick_invert_config(recomp::config::Config& config) {
+    using recomp::config::OptionChangeContext;
+    using tooie_stick_invert::Context;
+    static const std::pair<const std::string*, Context> options[] = {
+        {&banjo::configkeys::general::flying_and_swimming_invert_mode, Context::FlyingSwimming},
+        {&banjo::configkeys::general::first_person_invert_mode, Context::FirstPerson},
+    };
+    for (const auto& [id, context] : options) {
+        tooie_stick_invert::set_mode(context, std::get<uint32_t>(config.get_option_value(*id)));
+        config.add_option_change_callback(*id,
+            [context](recomp::config::ConfigValueVariant value, recomp::config::ConfigValueVariant, OptionChangeContext change) {
+                if (change != OptionChangeContext::Temporary) tooie_stick_invert::set_mode(context, std::get<uint32_t>(value));
+            });
+    }
+}
 
 static void add_general_options(recomp::config::Config &config) {
     using EnumOptionVector = const std::vector<recomp::config::ConfigOptionEnumOption>;
@@ -133,7 +151,8 @@ static void add_general_options(recomp::config::Config &config) {
     config.add_enum_option(
         banjo::configkeys::general::first_person_invert_mode,
         "Invert First Person View",
-        "Currently unavailable in Banjo-Tooie.",
+        "Inverts the horizontal and/or vertical stick axis in first-person view and while aiming eggs. "
+        "Invert Y is the original game's control.",
         first_person_invert_mode_options,
         banjo::CameraInvertMode::InvertY
     );
@@ -146,16 +165,12 @@ static void add_general_options(recomp::config::Config &config) {
     config.add_enum_option(
         banjo::configkeys::general::flying_and_swimming_invert_mode,
         "Invert Flying & Swimming",
-        "Currently unavailable in Banjo-Tooie.",
+        "Inverts the horizontal and/or vertical stick axis while flying, gliding, swimming, using the Talon Torpedo "
+        "and as the Sub. Invert Y is the original game's control.",
         flying_and_swimming_invert_options,
         banjo::CameraInvertMode::InvertY
     );
-    for (const char* id : {
-        banjo::configkeys::general::first_person_invert_mode.c_str(),
-        banjo::configkeys::general::flying_and_swimming_invert_mode.c_str(),
-    }) {
-        config.update_option_disabled(id, true);
-    }
+    install_stick_invert_config(config);
     tooie_analog_camera::install_config(config);
     tooie_memory::add_config(config, []() -> recomp::config::Config& {
         return recompui::config::get_general_config();

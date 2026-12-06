@@ -483,6 +483,7 @@ $script:RequiredTests = @(
     'tooie_bgm_hooks_test'
     'tooie_bgm_volume_test'
     'tooie_distant_detail_test'
+    'tooie_stick_invert_test'
 )
 # Bare invocation prints a usage line and exits non-zero. Built under -AllTests; not run.
 # tools/build_linux.sh does not run this set either.
