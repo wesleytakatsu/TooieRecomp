@@ -1,0 +1,2629 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a7cd0fb..c77c935 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -434,6 +434,7 @@ set (SOURCES
+     "${PROJECT_SOURCE_DIR}/src/tk64/tk64_profile.cpp"
+     "${PROJECT_SOURCE_DIR}/src/tk64/tk64_texture_lod.cpp"
+     "${PROJECT_SOURCE_DIR}/src/tk64/tk64_texture_residency.cpp"
++    "${PROJECT_SOURCE_DIR}/src/tk64/tk64_material.cpp"
+ 
+     "${PROJECT_SOURCE_DIR}/src/contrib/imgui/imgui.cpp"
+     "${PROJECT_SOURCE_DIR}/src/contrib/imgui/imgui_demo.cpp"
+@@ -586,6 +587,10 @@ build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/
+ build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlatSlots.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D TEXTURE_SLOTS")
+ build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlatSlotsMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D TEXTURE_SLOTS" "-D MULTISAMPLING")
+ build_vertex_shader( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSDynamic.hlsl" "-D DYNAMIC_RENDER_PARAMS")
++# TK64: material ubershader (docs/specs/materials.md), D3D12 and Vulkan only.
++build_vertex_shader( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSDynamicMaterial.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D TK64_MATERIALS")
++build_pixel_shader(  rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSDynamicMaterial.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D TK64_MATERIALS")
++build_pixel_shader(  rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSDynamicMaterialMS.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D TK64_MATERIALS" "-D MULTISAMPLING")
+ build_vertex_shader_spec_constants( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSSpecConstant.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS")
+ build_vertex_shader_spec_constants( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSSpecConstantFlat.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR")
+ build_compute_shader(rt64 "src/shaders/FbChangesClearCS.hlsl")
+@@ -611,6 +616,7 @@ build_pixel_shader(  rt64 "src/shaders/PostBlendDitherNoisePS.hlsl" "src/shaders
+ build_compute_shader(rt64 "src/shaders/RSPModifyCS.hlsl")
+ build_compute_shader(rt64 "src/shaders/RSPProcessCS.hlsl")
+ build_compute_shader(rt64 "src/shaders/RSPWorldCS.hlsl")
++build_compute_shader(rt64 "src/shaders/MaterialWorldCS.hlsl")
+ build_compute_shader(rt64 "src/shaders/RSPSmoothNormalCS.hlsl")
+ build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl")
+ build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl" "src/shaders/RSPVertexTestZCSMS.hlsl" "-D MULTISAMPLING")
+diff --git a/src/common/rt64_replacement_database.cpp b/src/common/rt64_replacement_database.cpp
+index 9f331c9..74f2f8d 100644
+--- a/src/common/rt64_replacement_database.cpp
++++ b/src/common/rt64_replacement_database.cpp
+@@ -61,7 +61,13 @@ namespace RT64 {
+         const uint64_t rt64 = stringToHash(texture.hashes.rt64);
+         auto it = tmemHashToReplaceMap.find(rt64);
+         if (it != tmemHashToReplaceMap.end()) {
++            // TK64: a new color for the hash keeps the material of the entry.
++            tk64::ReplacementMaterial material = textures[it->second].material;
+             textures[it->second] = texture;
++            if (texture.material.isEmpty()) {
++                textures[it->second].material = material;
++            }
++
+             return it->second;
+         }
+         else {
+@@ -146,8 +152,24 @@ namespace RT64 {
+     }
+     
+     void ReplacementDatabase::resolvePaths(const FileSystem *fileSystem, uint32_t fileSystemIndex, std::unordered_map<uint64_t, ReplacementResolvedPath> &resolvedPathMap, bool onlyDDS, std::vector<uint64_t> *hashesMissing, std::unordered_set<std::string> *pathsToPreload) {
++        // TK64: material map files are never colors, even if their name starts with a hash.
++        std::unordered_set<std::string> materialPaths;
++        for (const ReplacementTexture &texture : textures) {
++            if (!texture.material.normal.empty()) {
++                materialPaths.insert(toLower(FileSystem::toForwardSlashes(texture.material.normal)));
++            }
++
++            if (!texture.material.orm.empty()) {
++                materialPaths.insert(toLower(FileSystem::toForwardSlashes(texture.material.orm)));
++            }
++        }
++
+         std::unordered_map<std::string, std::string> autoPathMap;
+         for (const std::string &relativePath : *fileSystem) {
++            if (!materialPaths.empty() && (materialPaths.find(toLower(FileSystem::toForwardSlashes(relativePath))) != materialPaths.end())) {
++                continue;
++            }
++
+             const std::filesystem::path relativePathFs = std::filesystem::u8path(relativePath);
+             std::string fileExtension = toLower(relativePathFs.extension().u8string());
+             if (!isExtensionKnown(fileExtension)) {
+@@ -220,6 +242,9 @@ namespace RT64 {
+                     hashesMissing->emplace_back(hashRT64);
+                 }
+             }
++            else if (texture.isMaterialOnly()) {
++                // TK64: material-only entries keep the color of whichever pack replaces it.
++            }
+             else {
+                 // Assign the correct hash as the search string.
+                 std::string searchString;
+@@ -254,6 +279,77 @@ namespace RT64 {
+         }
+     }
+ 
++    void ReplacementDatabase::resolveMaterials(const FileSystem *fileSystem, uint32_t fileSystemIndex, tk64::ResolvedMaterialMap &resolvedMaterialMap, MaterialResolveResult &result) const {
++        auto findMap = [&](const std::string &path, std::string &canonicalPathOut) {
++            const std::string relativePath = FileSystem::toForwardSlashes(path);
++            std::string canonicalPath = fileSystem->makeCanonical(relativePath);
++            if (!canonicalPath.empty() && fileSystem->exists(canonicalPath)) {
++                canonicalPathOut = FileSystem::toForwardSlashes(canonicalPath);
++                return true;
++            }
++
++            // Same as colors: the extension may be any known one.
++            const std::string relativePathBase = removeKnownExtension(relativePath);
++            for (uint32_t i = 0; i < std::size(ReplacementKnownExtensions); i++) {
++                canonicalPath = fileSystem->makeCanonical(relativePathBase + ReplacementKnownExtensions[i]);
++                if (!canonicalPath.empty() && fileSystem->exists(canonicalPath)) {
++                    canonicalPathOut = FileSystem::toForwardSlashes(canonicalPath);
++                    return true;
++                }
++            }
++
++            return false;
++        };
++
++        const bool versionSupported = (config.materialVersion >= 1) && (config.materialVersion <= tk64::MaterialVersionSupported);
++        for (const ReplacementTexture &texture : textures) {
++            if (!texture.materialError.empty()) {
++                result.invalid++;
++                result.problems.emplace_back("invalid " + texture.hashes.rt64 + ": " + texture.materialError);
++                continue;
++            }
++
++            if (texture.material.isEmpty() || texture.hashes.rt64.empty()) {
++                continue;
++            }
++
++            if (!versionSupported) {
++                result.versionSkipped++;
++                continue;
++            }
++
++            result.declared++;
++
++            tk64::ResolvedMaterial resolved;
++            resolved.fileSystemIndex = fileSystemIndex;
++            resolved.textureHash = stringToHash(texture.hashes.rt64);
++            resolved.material = texture.material;
++            bool found = true;
++            if (!texture.material.normal.empty() && !findMap(texture.material.normal, resolved.normalPath)) {
++                result.problems.emplace_back("missing " + texture.hashes.rt64 + ": " + texture.material.normal);
++                found = false;
++            }
++
++            if (!texture.material.orm.empty() && !findMap(texture.material.orm, resolved.ormPath)) {
++                result.problems.emplace_back("missing " + texture.hashes.rt64 + ": " + texture.material.orm);
++                found = false;
++            }
++
++            if (!found) {
++                result.missingMaps++;
++                continue;
++            }
++
++            // The last entry of a database for the same hash wins, as for colors (addReplacement).
++            resolvedMaterialMap[resolved.textureHash] = std::move(resolved);
++            result.resolved++;
++        }
++
++        if (!versionSupported && (result.versionSkipped > 0)) {
++            result.problems.emplace_back("materialVersion " + std::to_string(config.materialVersion) + " is not supported; materials skipped");
++        }
++    }
++
+     uint64_t ReplacementDatabase::stringToHash(const std::string &str) {
+         return strtoull(str.c_str(), nullptr, 16);
+     }
+@@ -314,6 +410,10 @@ namespace RT64 {
+         j["defaultOperation"] = config.defaultOperation;
+         j["defaultShift"] = config.defaultShift;
+         j["hashVersion"] = config.hashVersion;
++
++        if (config.materialVersion != 0) {
++            j["materialVersion"] = config.materialVersion;
++        }
+     }
+ 
+     void from_json(const json &j, ReplacementConfiguration &config) {
+@@ -326,6 +426,10 @@ namespace RT64 {
+         config.defaultOperation = j.value("defaultOperation", defaultConfig.defaultOperation);
+         config.defaultShift = j.value("defaultShift", defaultShift);
+         config.hashVersion = j.value("hashVersion", 1);
++
++        // TK64: a malformed version declares no materials instead of failing the whole pack.
++        auto materialVersion = j.find("materialVersion");
++        config.materialVersion = ((materialVersion != j.end()) && materialVersion->is_number_unsigned()) ? materialVersion->get<uint32_t>() : 0;
+     }
+ 
+     void to_json(json &j, const ReplacementHashes &hashes) {
+@@ -355,6 +459,10 @@ namespace RT64 {
+         if (texture.shift != defaultTexture.shift) {
+             j["shift"] = texture.shift;
+         }
++
++        if (!texture.material.isEmpty()) {
++            tk64::writeMaterial(j["material"], texture.material);
++        }
+     }
+ 
+     void from_json(const json &j, ReplacementTexture &texture) {
+@@ -363,6 +471,14 @@ namespace RT64 {
+         texture.hashes = j.value("hashes", defaultTexture.hashes);
+         texture.operation = j.value("operation", defaultTexture.operation);
+         texture.shift = j.value("shift", defaultTexture.shift);
++
++        // TK64: a bad material object never fails the pack; the entry keeps its color.
++        texture.material = tk64::ReplacementMaterial();
++        texture.materialError.clear();
++        auto material = j.find("material");
++        if ((material != j.end()) && !material->is_null()) {
++            tk64::parseMaterial(*material, texture.material, &texture.materialError);
++        }
+     }
+ 
+     void to_json(json &j, const ReplacementOperationFilter &operationFilter) {
+diff --git a/src/common/rt64_replacement_database.h b/src/common/rt64_replacement_database.h
+index 3f74ea2..18e54d5 100644
+--- a/src/common/rt64_replacement_database.h
++++ b/src/common/rt64_replacement_database.h
+@@ -8,6 +8,7 @@
+ #include <json/json.hpp>
+ 
+ #include "rt64_filesystem.h"
++#include "tk64/tk64_material.h"
+ 
+ using json = nlohmann::json;
+ 
+@@ -61,6 +62,9 @@ namespace RT64 {
+         ReplacementShift defaultShift = ReplacementShift::Half;
+         uint32_t configurationVersion = 3;
+         uint32_t hashVersion = 5;
++
++        // TK64: version of the "material" objects of the entries. 0 (absent) means the pack declares no materials.
++        uint32_t materialVersion = 0;
+     };
+ 
+     struct ReplacementHashes {
+@@ -74,6 +78,17 @@ namespace RT64 {
+         ReplacementOperation operation = ReplacementOperation::Auto;
+         ReplacementShift shift = ReplacementShift::Auto;
+ 
++        // TK64: optional material maps of the texture. An entry with a material and no path does not replace the color
++        // and takes no part in auto-path resolution (material-only packs). See docs/specs/materials.md.
++        tk64::ReplacementMaterial material;
++
++        // TK64: why the "material" object of the entry was rejected when parsing. Not saved.
++        std::string materialError;
++
++        bool isMaterialOnly() const {
++            return path.empty() && !material.isEmpty();
++        }
++
+         bool isEmpty() const {
+             return hashes.rt64.empty();
+         }
+@@ -99,6 +114,9 @@ namespace RT64 {
+         ReplacementOperation originalOperation = ReplacementOperation::Auto;
+         ReplacementShift resolvedShift = ReplacementShift::Auto;
+         ReplacementShift originalShift = ReplacementShift::Auto;
++
++        // TK64: map files of the hash's material, set by TextureCache::addResolvedPaths while materials are on.
++        tk64::MaterialMapPaths material;
+     };
+ 
+     struct ReplacementMipmapCacheHeader {
+@@ -129,6 +147,20 @@ namespace RT64 {
+         void resolvePaths(const FileSystem *fileSystem, uint32_t fileSystemIndex, std::unordered_map<uint64_t, ReplacementResolvedPath> &resolvedPathMap, bool onlyDDS, std::vector<uint64_t> *hashesMissing = nullptr, std::unordered_set<std::string> *pathsToPreload = nullptr);
+         void resolveOperations(std::unordered_map<uint64_t, ReplacementResolvedPath> &resolvedPathMap);
+         void resolveShifts(std::unordered_map<uint64_t, ReplacementResolvedPath> &resolvedPathMap);
++
++        // TK64: counters of resolveMaterials.
++        struct MaterialResolveResult {
++            uint32_t declared = 0;
++            uint32_t resolved = 0;
++            uint32_t missingMaps = 0;
++            uint32_t invalid = 0;
++            uint32_t versionSkipped = 0;
++            std::vector<std::string> problems; // One line per dropped material, for the diagnostic report.
++        };
++
++        // TK64: finds the map files of every material of this database in the file system. Materials of a database
++        // whose materialVersion is not supported are skipped. A material with a missing map is dropped as a whole.
++        void resolveMaterials(const FileSystem *fileSystem, uint32_t fileSystemIndex, tk64::ResolvedMaterialMap &resolvedMaterialMap, MaterialResolveResult &result) const;
+         static uint64_t stringToHash(const std::string &str);
+         static std::string hashToString(uint32_t hash);
+         static std::string hashToString(uint64_t hash);
+diff --git a/src/hle/rt64_application.cpp b/src/hle/rt64_application.cpp
+index 4a94698..c4fabee 100644
+--- a/src/hle/rt64_application.cpp
++++ b/src/hle/rt64_application.cpp
+@@ -44,6 +44,7 @@ namespace plume {
+ }
+ 
+ #include "tk64/tk64_texture_residency.h"
++#include "tk64/tk64_material.h"
+ 
+ namespace RT64 {
+     // Constants
+@@ -464,6 +465,9 @@ namespace RT64 {
+ 
+         // Create the shader library.
+         const RenderMultisampling multisampling = RasterShader::generateMultisamplingPattern(userConfig.msaaSampleCount(), device->getCapabilities().sampleLocations);
++        // TK64: materials only on D3D12 and Vulkan; known before the shader library and caches, which build the material
++        // shaders only while materials are on.
++        tk64::setMaterialsSupported((chosenGraphicsAPI == UserConfiguration::GraphicsAPI::D3D12) || (chosenGraphicsAPI == UserConfiguration::GraphicsAPI::Vulkan));
+         shaderLibrary = std::make_unique<ShaderLibrary>(usesHDR, usesHardwareResolve);
+         shaderLibrary->setupCommonShaders(renderInterface.get(), device.get());
+         shaderLibrary->setupMultisamplingShaders(renderInterface.get(), device.get(), multisampling);
+@@ -491,7 +495,7 @@ namespace RT64 {
+         uint64_t texturePoolSize = std::max((deviceDescription.dedicatedVideoMemory * 2) / 3, MinimumTexturePoolSize);
+         textureCache->setReplacementPoolMaxSize(texturePoolSize);
+ 
+-        // TK64: texture streaming only on D3D12 and Vulkan (TK64's own backends report Automatic), budget from the pool.
++        // TK64: texture streaming and materials only on D3D12 and Vulkan (TK64's own backends report Automatic), budget from the pool.
+         tk64::setTextureStreamingSupported((chosenGraphicsAPI == UserConfiguration::GraphicsAPI::D3D12) || (chosenGraphicsAPI == UserConfiguration::GraphicsAPI::Vulkan));
+         tk64::setTextureStreamingAutomaticBudget(texturePoolSize);
+ 
+diff --git a/src/hle/rt64_host_materials.h b/src/hle/rt64_host_materials.h
+new file mode 100644
+index 0000000..440d24c
+--- /dev/null
++++ b/src/hle/rt64_host_materials.h
+@@ -0,0 +1,32 @@
++//
++// RT64 (TK64)
++//
++// Host-controlled materials of texture packs (docs/specs/materials.md). Off unless the host asks: a host that never calls
++// this function renders exactly as RT64 did. Any thread. The shading changes at the next frame; material maps are loaded
++// or released when the texture packs are loaded again, so the host reloads its packs after changing whether materials
++// are on. Only D3D12 and Vulkan; elsewhere the request is kept but does nothing. TK64_MATERIALS=0 forces materials off
++// and TK64_TEST_MATERIALS=1 forces them on, for testing.
++//
++
++#pragma once
++
++#include <cstdint>
++
++#include "tk64/tk64_material.h"
++
++namespace RT64 {
++    // 0: off. 1: on. 2: on, with the relighting ratio shown as gray (0.5 = unchanged), for checking the maps.
++    inline void requestMaterials(uint32_t mode) {
++        tk64::requestMaterials(mode);
++    }
++
++    // Scale of every material's strength (depth of the relief): 1 is the pack's own, 0 flat, up to 4. Default 1.
++    inline void requestMaterialStrength(float scale) {
++        tk64::requestMaterialStrengthScale(scale);
++    }
++
++    // Whether materials can be turned on in this run (D3D12 or Vulkan, no kill switch).
++    inline bool materialsAvailable() {
++        return tk64::materialsAvailable();
++    }
++};
+diff --git a/src/hle/rt64_workload.cpp b/src/hle/rt64_workload.cpp
+index d573cb1..a214a8a 100644
+--- a/src/hle/rt64_workload.cpp
++++ b/src/hle/rt64_workload.cpp
+@@ -162,6 +162,7 @@ namespace RT64 {
+ 
+     void Workload::resetWorldOutputBuffers() {
+         outputBuffers.worldPosBuffer.computedSize = 0;
++        outputBuffers.materialEyeBuffer.computedSize = 0;
+         outputBuffers.worldNormBuffer.computedSize = 0;
+         outputBuffers.worldVelBuffer.computedSize = 0;
+     }
+@@ -252,7 +253,9 @@ namespace RT64 {
+         updateOutputBuffer(worker, outputBuffers.screenPosBuffer, vertexCount * sizeof(float) * 4, RenderBufferFlag::VERTEX);
+         updateOutputBuffer(worker, outputBuffers.genTexCoordBuffer, vertexCount * sizeof(float) * 2, RenderBufferFlag::VERTEX);
+         updateOutputBuffer(worker, outputBuffers.shadedColBuffer, vertexCount * sizeof(float) * 4, RenderBufferFlag::VERTEX);
+-        updateOutputBuffer(worker, outputBuffers.worldPosBuffer, vertexCount * sizeof(float) * 4, rtInputFlag);
++        // TK64: also a vertex stream of the material ubershader.
++        updateOutputBuffer(worker, outputBuffers.worldPosBuffer, vertexCount * sizeof(float) * 4, rtInputFlag | RenderBufferFlag::VERTEX);
++        updateOutputBuffer(worker, outputBuffers.materialEyeBuffer, vertexCount * sizeof(float) * 4, RenderBufferFlag::VERTEX);
+         updateOutputBuffer(worker, outputBuffers.worldNormBuffer, vertexCount * sizeof(float) * 4);
+         updateOutputBuffer(worker, outputBuffers.worldVelBuffer, vertexCount * sizeof(float) * 4);
+         updateOutputBuffer(worker, outputBuffers.testZIndexBuffer, extended.testZIndexCount * sizeof(uint32_t), RenderBufferFlag::INDEX | RenderBufferFlag::STORAGE);
+diff --git a/src/hle/rt64_workload.h b/src/hle/rt64_workload.h
+index 6d8897a..d5b286e 100644
+--- a/src/hle/rt64_workload.h
++++ b/src/hle/rt64_workload.h
+@@ -181,6 +181,7 @@ namespace RT64 {
+         ComputedBuffer genTexCoordBuffer;
+         ComputedBuffer shadedColBuffer;
+         ComputedBuffer worldPosBuffer;
++        ComputedBuffer materialEyeBuffer; // TK64: camera position of each vertex for the material ubershader.
+         ComputedBuffer worldNormBuffer;
+         ComputedBuffer worldVelBuffer;
+         ComputedBuffer testZIndexBuffer;
+diff --git a/src/hle/rt64_workload_queue.cpp b/src/hle/rt64_workload_queue.cpp
+index d28350f..20e8ef9 100644
+--- a/src/hle/rt64_workload_queue.cpp
++++ b/src/hle/rt64_workload_queue.cpp
+@@ -7,6 +7,8 @@
+ #endif
+ #include "rt64_workload_queue.h"
+ 
++#include "tk64/tk64_material.h"
++
+ #include "common/rt64_thread.h"
+ 
+ #include "rt64_present_queue.h"
+@@ -390,7 +392,9 @@ namespace RT64 {
+                 rspProcessor->process(rspParams);
+             }
+ 
+-            const bool processWorldVertices = prevFrame.matched;
++            // TK64: the material shaders need world positions in every frame, interpolated or not.
++            const bool materialWorldVertices = (ext.rasterShaderCache->getGPUShaderUberMaterial() != nullptr) && (tk64::materialRasterMode() != tk64::MaterialRasterOff);
++            const bool processWorldVertices = prevFrame.matched || materialWorldVertices;
+             if (processWorldVertices) {
+                 workload.resetWorldOutputBuffers();
+ 
+@@ -401,6 +405,7 @@ namespace RT64 {
+                 vertexParams.outputBuffers = &workload.outputBuffers;
+                 vertexParams.curFrameWeight = curFrameWeight;
+                 vertexParams.prevFrameWeight = prevFrameWeight;
++                vertexParams.positionsOnly = materialWorldVertices;
+                 vertexProcessor->process(vertexParams);
+             }
+ 
+diff --git a/src/render/rt64_descriptor_sets.h b/src/render/rt64_descriptor_sets.h
+index ee26fa5..289f6ff 100644
+--- a/src/render/rt64_descriptor_sets.h
++++ b/src/render/rt64_descriptor_sets.h
+@@ -610,6 +610,35 @@ namespace RT64 {
+         }
+     };
+ 
++    // TK64: inputs and output of MaterialWorldCS.
++    struct MaterialWorldDescriptorSet : RenderDescriptorSetBase {
++        uint32_t srcPos;
++        uint32_t srcVel;
++        uint32_t srcIndices;
++        uint32_t worldMats;
++        uint32_t dstPos;
++        uint32_t srcViewProjIndices;
++        uint32_t viewProjMats;
++        uint32_t dstEye;
++
++        MaterialWorldDescriptorSet(RenderDevice *device = nullptr) {
++            builder.begin();
++            srcPos = builder.addFormattedBuffer(1);
++            srcVel = builder.addFormattedBuffer(2);
++            srcIndices = builder.addFormattedBuffer(3);
++            worldMats = builder.addStructuredBuffer(4);
++            dstPos = builder.addReadWriteStructuredBuffer(5);
++            srcViewProjIndices = builder.addFormattedBuffer(6);
++            viewProjMats = builder.addStructuredBuffer(7);
++            dstEye = builder.addReadWriteStructuredBuffer(8);
++            builder.end();
++
++            if (device != nullptr) {
++                create(device);
++            }
++        }
++    };
++
+     struct RSPWorldDescriptorSet : RenderDescriptorSetBase {
+         uint32_t srcPos;
+         uint32_t srcVel;
+diff --git a/src/render/rt64_framebuffer_renderer.cpp b/src/render/rt64_framebuffer_renderer.cpp
+index 4ca050b..c71f9a8 100644
+--- a/src/render/rt64_framebuffer_renderer.cpp
++++ b/src/render/rt64_framebuffer_renderer.cpp
+@@ -4,6 +4,10 @@
+ 
+ #include "rt64_framebuffer_renderer.h"
+ 
++#include <cstring>
++
++#include "tk64/tk64_material.h"
++
+ #include "../include/rt64_extended_gbi.h"
+ 
+ #include "common/rt64_elapsed_timer.h"
+@@ -231,6 +235,18 @@ namespace RT64 {
+         textureCacheSize = static_cast<uint32_t>(textureCacheTextures.size());
+         textureCacheGlobalVersion = textureCache->textureMap.globalVersion;
+         textureCacheReplacementMapEnabled = textureCache->textureMap.replacementMapEnabled;
++
++        // TK64: the maps are only read while the material ubershader relights with them.
++        materialMapTextureIndices.clear();
++        if (tk64::materialRasterMode() >= tk64::MaterialRasterLit) {
++            textureCacheMaterialMaps = textureCache->textureMap.textureMaterialMaps;
++            textureCacheMaterialShading = textureCache->textureMap.textureMaterialShading;
++        }
++        else {
++            textureCacheMaterialMaps.clear();
++            textureCacheMaterialShading.clear();
++        }
++
+         dynamicTextureViewVector.clear();
+         dynamicTextureBarrierVector.clear();
+     }
+@@ -253,6 +269,11 @@ namespace RT64 {
+                 dstGPUTiles[i].textureIndex = callTile.drawSlot;
+             }
+ 
++            // TK64: no material map unless one is found below (docs/specs/materials.md).
++            dstGPUTiles[i].padding0 = 0;
++            dstGPUTiles[i].padding1 = 0;
++            dstGPUTiles[i].padding2 = 0;
++
+             if (!callTile.valid) {
+                 continue;
+             }
+@@ -301,6 +322,31 @@ namespace RT64 {
+                 gpuTile.flags.hasMipmaps = hasMipmaps;
+                 gpuTile.flags.shiftedByHalf = shiftedByHalf;
+ 
++                // TK64: normal map of the replacement for the material ubershader: descriptor index + 1 in the low bits,
++                // green down in bit 31, strength (the material's, times the host's scale) as float bits.
++                if (textureReplaced && textureCacheReplacementMapEnabled && !textureSlotsEnabled && (textureIndex < textureCacheMaterialMaps.size())) {
++                    const Texture *normalMap = textureCacheMaterialMaps[textureIndex][tk64::MaterialMapNormal];
++                    if ((normalMap != nullptr) && (normalMap->texture != nullptr)) {
++                        const tk64::MaterialShading &shading = textureCacheMaterialShading[textureIndex];
++                        const float strengthScale = tk64::materialStrengthScale();
++                        gpuTile.padding0 = (getMaterialMapTextureIndex(normalMap) + 1) | (shading.normalYDown ? 0x80000000U : 0U);
++                        const float strength = shading.strength * strengthScale;
++                        std::memcpy(&gpuTile.padding1, &strength, sizeof(float));
++
++                        // Parallax: ORM map (height in alpha) descriptor index + 1 in the low 16 bits, depth in the high
++                        // 16 bits as a fraction of MaterialParallaxDepthRange.
++                        const Texture *ormMap = textureCacheMaterialMaps[textureIndex][tk64::MaterialMapOrm];
++                        const float depth = std::min(shading.depth * strengthScale, tk64::MaterialParallaxDepthRange);
++                        if ((depth > 0.0f) && (ormMap != nullptr) && (ormMap->texture != nullptr)) {
++                            const uint32_t ormIndex = getMaterialMapTextureIndex(ormMap) + 1;
++                            const uint32_t depthBits = uint32_t(std::lround(depth / tk64::MaterialParallaxDepthRange * 65535.0f));
++                            if ((ormIndex <= 0xFFFFU) && (depthBits > 0)) {
++                                gpuTile.padding2 = ormIndex | (depthBits << 16);
++                            }
++                        }
++                    }
++                }
++
+                 // TK64: level of detail in texels of the replacement at the output resolution (tk64_texture_lod.h).
+                 if (recordTextureLod && textureReplaced) {
+                     float replacementLod = callTile.texelLod;
+@@ -356,6 +402,21 @@ namespace RT64 {
+         return dstIndex;
+     }
+     
++    uint32_t FramebufferRenderer::getMaterialMapTextureIndex(const Texture *map) {
++        assert(map != nullptr);
++        assert(map->texture != nullptr);
++
++        const auto it = materialMapTextureIndices.find(map);
++        if (it != materialMapTextureIndices.end()) {
++            return it->second;
++        }
++
++        uint32_t dstIndex = getDestinationIndex();
++        dynamicTextureViewVector.emplace_back(DynamicTextureView{ map->texture.get(), dstIndex, nullptr });
++        materialMapTextureIndices.emplace(map, dstIndex);
++        return dstIndex;
++    }
++
+     void FramebufferRenderer::updateShaderDescriptorSet(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, const bool raytracingEnabled) {
+         assert(worker != nullptr);
+         assert(drawBuffers != nullptr);
+@@ -620,7 +681,7 @@ namespace RT64 {
+         bool previousVertexTestZ = false;
+         const RenderPipeline *previousPipeline = nullptr;
+         RenderRect previousScissor;
+-        interop::RasterParams rasterParams;
++        interop::RasterParams rasterParams = {};
+         RenderDescriptorSet *descRealFbSet = framebuffer.descRealFbSet->get();
+         RenderDescriptorSet *descDummyFbSet = framebuffer.descDummyFbSet->get();
+ 
+@@ -680,7 +741,7 @@ namespace RT64 {
+                 if (typeDifferent || testZDifferent) {
+                     switch (drawCall.type) {
+                     case InstanceDrawCall::Type::IndexedTriangles:
+-                        worker->commandList->setVertexBuffers(0, indexedVertexViews.data(), uint32_t(indexedVertexViews.size()), vertexInputSlots.data());
++                        worker->commandList->setVertexBuffers(0, indexedVertexViews.data(), indexedVertexViewCount, vertexInputSlots.data());
+                         worker->commandList->setIndexBuffer(drawCall.triangles.vertexTestZ ? &testZIndexBufferView : &indexBufferView);
+                         previousVertexTestZ = drawCall.triangles.vertexTestZ;
+                         break;
+@@ -740,6 +801,9 @@ namespace RT64 {
+ #               endif
+                 rasterParams.screenScale = triangles.screenScale;
+                 rasterParams.screenOffset = triangles.screenOffset;
++#               ifndef TK64_MOBILE
++                rasterParams.materialMode = triangles.materialMode;
++#               endif
+                 worker->commandList->setGraphicsPushConstants(0, &rasterParams);
+ 
+                 drawCallTriangles(drawCall);
+@@ -1516,6 +1580,10 @@ namespace RT64 {
+ 
+         // Store ubershader and other effect pipelines.
+         const RasterShaderUber *rasterShaderUber = p.rasterShaderCache->getGPUShaderUber();
++
++        // TK64: material ubershader for indexed triangles while a material mode is on (docs/specs/materials.md).
++        const uint32_t materialMode = tk64::materialRasterMode();
++        const RasterShaderUber *materialShaderUber = (materialMode != 0) ? p.rasterShaderCache->getGPUShaderUberMaterial() : nullptr;
+         rendererPipelineLayout = rasterShaderUber->pipelineLayout.get();
+         postBlendDitherNoiseAddPipeline = rasterShaderUber->postBlendDitherNoiseAddPipeline.get();
+         postBlendDitherNoiseSubPipeline = rasterShaderUber->postBlendDitherNoiseSubPipeline.get();
+@@ -1551,6 +1619,17 @@ namespace RT64 {
+         indexedVertexViews[0] = RenderVertexBufferView(RenderBufferReference(screenPosRes), PosStride * vertexCount);
+         indexedVertexViews[1] = RenderVertexBufferView(RenderBufferReference(tcRes), TcStride * vertexCount);
+         indexedVertexViews[2] = RenderVertexBufferView(RenderBufferReference(shadedColRes), ColStride * vertexCount);
++
++        // TK64: world positions as a fourth stream while the material ubershader draws.
++        indexedVertexViewCount = 3;
++        const RenderBuffer *materialEyeRes = outputBuffers.materialEyeBuffer.buffer.get();
++        if ((materialShaderUber != nullptr) && (worldPosRes != nullptr) && (materialEyeRes != nullptr)) {
++            vertexInputSlots[3] = RenderInputSlot(3, PosStride);
++            vertexInputSlots[4] = RenderInputSlot(4, PosStride);
++            indexedVertexViews[3] = RenderVertexBufferView(RenderBufferReference(worldPosRes), PosStride * vertexCount);
++            indexedVertexViews[4] = RenderVertexBufferView(RenderBufferReference(materialEyeRes), PosStride * vertexCount);
++            indexedVertexViewCount = 5;
++        }
+         indexBufferView = RenderIndexBufferView(RenderBufferReference(indexRes), IndexStride * indexCount, RenderFormat::R32_UINT);
+         rawVertexViews[0] = RenderVertexBufferView(RenderBufferReference(triPosRes), PosStride * rawTriVertexCount);
+         rawVertexViews[1] = RenderVertexBufferView(RenderBufferReference(triTcRes), TcStride * rawTriVertexCount);
+@@ -1794,6 +1873,7 @@ namespace RT64 {
+                         triangles.textureSlotSet = nullptr;
+                         triangles.vertexTestZ = (vertexTestZCallIndex >= 0);
+                         triangles.postBlendDitherNoise = false;
++                        triangles.materialMode = 0;
+ 
+                         float invRatioScale = 1.0f / aspectRatioScale;
+                         float horizontalMisalignment = 0.0f;
+@@ -1848,6 +1928,16 @@ namespace RT64 {
+                             break;
+                         }
+ 
++                        // TK64: only indexed triangles have world positions (MaterialWorldCS).
++                        if ((materialShaderUber != nullptr) && (instanceDrawCall.type == InstanceDrawCall::Type::IndexedTriangles)) {
++                            const bool copyMode = (call.shaderDesc.otherMode.cycleType() == G_CYC_COPY);
++                            triangles.pipeline = materialShaderUber->getPipeline(
++                                !copyMode && call.shaderDesc.otherMode.zCmp() && (call.shaderDesc.otherMode.zMode() != ZMODE_DEC),
++                                !copyMode && call.shaderDesc.otherMode.zUpd(),
++                                (call.shaderDesc.otherMode.cvgDst() == CVG_DST_WRAP) || (call.shaderDesc.otherMode.cvgDst() == CVG_DST_SAVE));
++                            triangles.materialMode = materialMode;
++                        }
++
+                         triangles.scissor = convertFixedRect(call.callDesc.scissorRect, p.resolutionScale, p.fbWidth, invRatioScale, extOriginPercentage, int32_t(horizontalMisalignment), call.callDesc.scissorLeftOrigin, call.callDesc.scissorRightOrigin);
+ 
+                         bool usesViewport = (proj.type == Projection::Type::Perspective) || (proj.type == Projection::Type::Orthographic);
+diff --git a/src/render/rt64_framebuffer_renderer.h b/src/render/rt64_framebuffer_renderer.h
+index d86b5a8..21d2936 100644
+--- a/src/render/rt64_framebuffer_renderer.h
++++ b/src/render/rt64_framebuffer_renderer.h
+@@ -77,6 +77,12 @@ namespace RT64 {
+         uint32_t textureCacheSize = 0;
+         uint32_t textureCacheGlobalVersion = 0;
+         bool textureCacheReplacementMapEnabled = false;
++
++        // TK64: material maps of the cache entries while the material ubershader relights (docs/specs/materials.md),
++        // and the descriptor index each map got in this workload.
++        std::vector<std::array<Texture *, tk64::MaterialMapCount>> textureCacheMaterialMaps;
++        std::vector<tk64::MaterialShading> textureCacheMaterialShading;
++        std::unordered_map<const Texture *, uint32_t> materialMapTextureIndices;
+         std::vector<InstanceDrawCall> instanceDrawCallVector;
+         std::vector<RenderPipelineProgram> hitGroupVector;
+         std::vector<interop::RenderIndices> renderIndicesVector;
+@@ -84,8 +90,9 @@ namespace RT64 {
+         std::vector<RenderTextureBarrier> dynamicTextureBarrierVector;
+         std::unique_ptr<BufferUploader> shaderUploader;
+         std::vector<RSPSmoothNormalGenerationCB> rspSmoothNormalVector;
+-        std::array<RenderInputSlot, 3> vertexInputSlots;
+-        std::array<RenderVertexBufferView, 3> indexedVertexViews;
++        std::array<RenderInputSlot, 5> vertexInputSlots; // TK64: 4th and 5th slots are the world and camera positions (materials).
++        std::array<RenderVertexBufferView, 5> indexedVertexViews;
++        uint32_t indexedVertexViewCount = 3;
+         std::array<RenderVertexBufferView, 3> rawVertexViews;
+         RenderIndexBufferView indexBufferView;
+         RenderBuffer *testZIndexBuffer = nullptr;
+@@ -181,6 +188,7 @@ namespace RT64 {
+         uint32_t getDestinationIndex();
+         uint32_t getTextureIndex(RenderTarget *renderTarget);
+         uint32_t getTextureIndex(const FramebufferManager::TileCopy &tileCopy);
++        uint32_t getMaterialMapTextureIndex(const Texture *map);
+         void updateMultisampling();
+         void updateShaderDescriptorSet(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, bool raytracingEnabled);
+         TextureSlotSource resolveTextureSlotSource(uint32_t textureIndex) const;
+diff --git a/src/render/rt64_framebuffer_renderer_call.h b/src/render/rt64_framebuffer_renderer_call.h
+index 3f84308..6cba90e 100644
+--- a/src/render/rt64_framebuffer_renderer_call.h
++++ b/src/render/rt64_framebuffer_renderer_call.h
+@@ -47,6 +47,7 @@ namespace RT64 {
+ #               ifdef TK64_MOBILE
+                 float primDepth;
+ #               endif
++                uint32_t materialMode; // TK64: RasterParams::materialMode of the material ubershader, 0 otherwise.
+             } triangles;
+ 
+             struct {
+diff --git a/src/render/rt64_raster_shader.cpp b/src/render/rt64_raster_shader.cpp
+index 461f9b3..b1f0bbb 100644
+--- a/src/render/rt64_raster_shader.cpp
++++ b/src/render/rt64_raster_shader.cpp
+@@ -21,6 +21,9 @@
+ #include "shaders/RasterPSSpecConstantFlatSlots.hlsl.spirv.h"
+ #include "shaders/RasterPSSpecConstantFlatSlotsMS.hlsl.spirv.h"
+ #include "shaders/RasterVSDynamic.hlsl.spirv.h"
++#include "shaders/RasterVSDynamicMaterial.hlsl.spirv.h"
++#include "shaders/RasterPSDynamicMaterial.hlsl.spirv.h"
++#include "shaders/RasterPSDynamicMaterialMS.hlsl.spirv.h"
+ #include "shaders/RasterVSSpecConstant.hlsl.spirv.h"
+ #include "shaders/RasterVSSpecConstantFlat.hlsl.spirv.h"
+ #include "shaders/PostBlendDitherNoiseAddPS.hlsl.spirv.h"
+@@ -37,6 +40,9 @@
+ #   include "shaders/RasterPSDynamicSlots.hlsl.dxil.h"
+ #   include "shaders/RasterPSDynamicSlotsMS.hlsl.dxil.h"
+ #   include "shaders/RasterVSDynamic.hlsl.dxil.h"
++#   include "shaders/RasterVSDynamicMaterial.hlsl.dxil.h"
++#   include "shaders/RasterPSDynamicMaterial.hlsl.dxil.h"
++#   include "shaders/RasterPSDynamicMaterialMS.hlsl.dxil.h"
+ #   include "shaders/PostBlendDitherNoiseAddPS.hlsl.dxil.h"
+ #   include "shaders/PostBlendDitherNoiseSubPS.hlsl.dxil.h"
+ #   include "shaders/PostBlendDitherNoiseSubNegativePS.hlsl.dxil.h"
+@@ -82,6 +88,26 @@ namespace RT64 {
+         RenderInputElement("COLOR", 0, 2, RasterColorFormat, 2, 0)
+     };
+ 
++    // TK64: the material ubershader also takes the world position of each vertex (MaterialWorldCS).
++    static const RenderFormat RasterWorldPositionFormat = RenderFormat::R32G32B32A32_FLOAT;
++
++    static const RenderInputSlot RasterMaterialInputSlots[5] = {
++        RenderInputSlot(0, RenderFormatSize(RasterPositionFormat)),
++        RenderInputSlot(1, RenderFormatSize(RasterTexcoordFormat)),
++        RenderInputSlot(2, RenderFormatSize(RasterColorFormat)),
++        RenderInputSlot(3, RenderFormatSize(RasterWorldPositionFormat)),
++        RenderInputSlot(4, RenderFormatSize(RasterWorldPositionFormat))
++    };
++
++    // TK64: TEXCOORD2 is the camera position of the vertex (MaterialWorldCS), for parallax.
++    static const RenderInputElement RasterMaterialInputElements[5] = {
++        RenderInputElement("POSITION", 0, 0, RasterPositionFormat, 0, 0),
++        RenderInputElement("TEXCOORD", 0, 1, RasterTexcoordFormat, 1, 0),
++        RenderInputElement("COLOR", 0, 2, RasterColorFormat, 2, 0),
++        RenderInputElement("TEXCOORD", 1, 3, RasterWorldPositionFormat, 3, 0),
++        RenderInputElement("TEXCOORD", 2, 4, RasterWorldPositionFormat, 4, 0)
++    };
++
+     // OptimizerCacheSPIRV
+ 
+     void OptimizerCacheSPIRV::initialize() {
+@@ -366,10 +392,10 @@ namespace RT64 {
+         pipelineDesc.depthWriteEnabled = c.zUpd;
+         pipelineDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
+         pipelineDesc.multisampling = c.multisampling;
+-        pipelineDesc.inputSlots = RasterInputSlots;
+-        pipelineDesc.inputSlotsCount = uint32_t(std::size(RasterInputSlots));
+-        pipelineDesc.inputElements = RasterInputElements;
+-        pipelineDesc.inputElementsCount = uint32_t(std::size(RasterInputElements));
++        pipelineDesc.inputSlots = c.materialInputs ? RasterMaterialInputSlots : RasterInputSlots;
++        pipelineDesc.inputSlotsCount = c.materialInputs ? uint32_t(std::size(RasterMaterialInputSlots)) : uint32_t(std::size(RasterInputSlots));
++        pipelineDesc.inputElements = c.materialInputs ? RasterMaterialInputElements : RasterInputElements;
++        pipelineDesc.inputElementsCount = c.materialInputs ? uint32_t(std::size(RasterMaterialInputElements)) : uint32_t(std::size(RasterInputElements));
+         pipelineDesc.pipelineLayout = c.pipelineLayout;
+         pipelineDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+         pipelineDesc.vertexShader = c.vertexShader;
+@@ -452,7 +478,7 @@ namespace RT64 {
+     const uint64_t RasterShaderUber::RasterPSLibraryHash = 0;
+ #endif
+ 
+-    RasterShaderUber::RasterShaderUber(RenderDevice *device, RenderShaderFormat shaderFormat, const RenderMultisampling &multisampling, const ShaderLibrary *shaderLibrary, uint32_t threadCount) {
++    RasterShaderUber::RasterShaderUber(RenderDevice *device, RenderShaderFormat shaderFormat, const RenderMultisampling &multisampling, const ShaderLibrary *shaderLibrary, uint32_t threadCount, bool materials, const RenderPipelineLayout *sharedPipelineLayout) {
+         assert(device != nullptr);
+ 
+         // Create the shaders.
+@@ -473,6 +499,13 @@ namespace RT64 {
+                 PSBlob = useMSAA ? RasterPSDynamicSlotsMSBlobDXIL : RasterPSDynamicSlotsBlobDXIL;
+                 PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicSlotsMSBlobDXIL) : std::size(RasterPSDynamicSlotsBlobDXIL));
+             }
++
++            if (materials) {
++                VSBlob = RasterVSDynamicMaterialBlobDXIL;
++                VSBlobSize = uint32_t(std::size(RasterVSDynamicMaterialBlobDXIL));
++                PSBlob = useMSAA ? RasterPSDynamicMaterialMSBlobDXIL : RasterPSDynamicMaterialBlobDXIL;
++                PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicMaterialMSBlobDXIL) : std::size(RasterPSDynamicMaterialBlobDXIL));
++            }
+             break;
+ #   endif
+         case RenderShaderFormat::SPIRV:
+@@ -484,6 +517,13 @@ namespace RT64 {
+                 PSBlob = useMSAA ? RasterPSDynamicSlotsMSBlobSPIRV : RasterPSDynamicSlotsBlobSPIRV;
+                 PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicSlotsMSBlobSPIRV) : std::size(RasterPSDynamicSlotsBlobSPIRV));
+             }
++
++            if (materials) {
++                VSBlob = RasterVSDynamicMaterialBlobSPIRV;
++                VSBlobSize = uint32_t(std::size(RasterVSDynamicMaterialBlobSPIRV));
++                PSBlob = useMSAA ? RasterPSDynamicMaterialMSBlobSPIRV : RasterPSDynamicMaterialBlobSPIRV;
++                PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicMaterialMSBlobSPIRV) : std::size(RasterPSDynamicMaterialBlobSPIRV));
++            }
+             break;
+ #   ifdef __APPLE__
+         case RenderShaderFormat::METAL:
+@@ -495,6 +535,8 @@ namespace RT64 {
+                 PSBlob = useMSAA ? RasterPSDynamicSlotsMSBlobMSL : RasterPSDynamicSlotsBlobMSL;
+                 PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicSlotsMSBlobMSL) : std::size(RasterPSDynamicSlotsBlobMSL));
+             }
++
++            assert(!materials && "TK64 materials are D3D12 and Vulkan only.");
+             break;
+ #   endif
+         default:
+@@ -518,6 +560,9 @@ namespace RT64 {
+         layoutBuilder.end();
+         pipelineLayout = layoutBuilder.create(device);
+ 
++        // TK64: the material ubershader draws with the regular ubershader's layout, the one the renderer binds.
++        const RenderPipelineLayout *creationPipelineLayout = (sharedPipelineLayout != nullptr) ? sharedPipelineLayout : pipelineLayout.get();
++
+         // Generate all possible combinations of pipeline creations and assign them to each thread. Skip the ones that are invalid.
+         uint32_t pipelineCount = uint32_t(std::size(pipelines));
+         pipelineThreadCreations.clear();
+@@ -525,7 +570,7 @@ namespace RT64 {
+ 
+         PipelineCreation creation;
+         creation.device = device;
+-        creation.pipelineLayout = pipelineLayout.get();
++        creation.pipelineLayout = creationPipelineLayout;
+         creation.vertexShader = vertexShader.get();
+         creation.pixelShader = pixelShader.get();
+         creation.alphaBlend = true;
+@@ -533,6 +578,7 @@ namespace RT64 {
+         creation.NoN = true;
+         creation.usesHDR = shaderLibrary->usesHDR;
+         creation.multisampling = multisampling;
++        creation.materialInputs = materials;
+ 
+         uint32_t threadIndex = 0;
+         for (uint32_t i = 0; i < pipelineCount; i++) {
+@@ -591,7 +637,7 @@ namespace RT64 {
+         postBlendDesc.inputSlotsCount = uint32_t(std::size(RasterInputSlots));
+         postBlendDesc.inputElements = RasterInputElements;
+         postBlendDesc.inputElementsCount = uint32_t(std::size(RasterInputElements));
+-        postBlendDesc.pipelineLayout = pipelineLayout.get();
++        postBlendDesc.pipelineLayout = creationPipelineLayout;
+         postBlendDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
+         postBlendDesc.vertexShader = vertexShader.get();
+         postBlendDesc.pixelShader = postBlendAddPixelShader.get();
+diff --git a/src/render/rt64_raster_shader.h b/src/render/rt64_raster_shader.h
+index a7bea6b..b2f72a8 100644
+--- a/src/render/rt64_raster_shader.h
++++ b/src/render/rt64_raster_shader.h
+@@ -55,6 +55,7 @@ namespace RT64 {
+         bool zUpd;
+         bool cvgAdd;
+         bool usesHDR;
++        bool materialInputs = false; // TK64: fourth vertex stream with the world position (material ubershader).
+         std::vector<RenderSpecConstant> specConstants;
+         RenderMultisampling multisampling;
+     };
+@@ -95,7 +96,8 @@ namespace RT64 {
+         std::unique_ptr<RenderShader> vertexShader;
+         std::unique_ptr<RenderShader> pixelShader;
+ 
+-        RasterShaderUber(RenderDevice *device, RenderShaderFormat shaderFormat, const RenderMultisampling &multisampling, const ShaderLibrary *shaderLibrary, uint32_t threadCount);
++        // TK64: materials selects the material ubershader (TK64_MATERIALS variant, DXIL and SPIR-V only, no texture slots).
++        RasterShaderUber(RenderDevice *device, RenderShaderFormat shaderFormat, const RenderMultisampling &multisampling, const ShaderLibrary *shaderLibrary, uint32_t threadCount, bool materials = false, const RenderPipelineLayout *sharedPipelineLayout = nullptr);
+         ~RasterShaderUber();
+         void threadCreatePipelines(uint32_t threadIndex);
+         void waitForPipelineCreation();
+diff --git a/src/render/rt64_raster_shader_cache.cpp b/src/render/rt64_raster_shader_cache.cpp
+index bf7b669..31c6b35 100644
+--- a/src/render/rt64_raster_shader_cache.cpp
++++ b/src/render/rt64_raster_shader_cache.cpp
+@@ -4,6 +4,9 @@
+ 
+ #include "rt64_raster_shader_cache.h"
+ 
++#include "rt64_texture_slots.h"
++#include "tk64/tk64_material.h"
++
+ #include "common/rt64_thread.h"
+ 
+ #define ENABLE_OPTIMIZED_SHADER_GENERATION
+@@ -103,6 +106,15 @@ namespace RT64 {
+         this->multisampling = multisampling;
+ 
+         shaderUber = std::make_unique<RasterShaderUber>(device, shaderFormat, multisampling, shaderLibrary, ubershaderThreadCount);
++
++        // TK64: the material ubershader exists only where materials can be turned on (D3D12/Vulkan, no kill switch), so
++        // the host can switch them at run time; it draws nothing while they are off. Never in the handheld build
++        // (TK64_MOBILE), whose raster parameters have no material mode.
++#   ifndef TK64_MOBILE
++        if (tk64::materialsAvailable() && !useTextureSlots(device) && ((shaderFormat == RenderShaderFormat::DXIL) || (shaderFormat == RenderShaderFormat::SPIRV))) {
++            shaderUberMaterial = std::make_unique<RasterShaderUber>(device, shaderFormat, multisampling, shaderLibrary, ubershaderThreadCount, true, shaderUber->pipelineLayout.get());
++        }
++#   endif
+         usesHDR = shaderLibrary->usesHDR;
+ 
+         // Initialize the re-spirv optimizer cache.
+@@ -175,6 +187,14 @@ namespace RT64 {
+         return shaderUber.get();
+     }
+ 
++    RasterShaderUber *RasterShaderCache::getGPUShaderUberMaterial() const {
++        if (shaderUberMaterial != nullptr) {
++            shaderUberMaterial->waitForPipelineCreation();
++        }
++
++        return shaderUberMaterial.get();
++    }
++
+     uint32_t RasterShaderCache::shaderCount() {
+         std::unique_lock<std::mutex> lock(GPUShadersMutex);
+         return GPUShaders.size();
+diff --git a/src/render/rt64_raster_shader_cache.h b/src/render/rt64_raster_shader_cache.h
+index 5c40c18..beaef95 100644
+--- a/src/render/rt64_raster_shader_cache.h
++++ b/src/render/rt64_raster_shader_cache.h
+@@ -29,6 +29,9 @@ namespace RT64 {
+ 
+         RenderDevice *device;
+         std::unique_ptr<RasterShaderUber> shaderUber;
++
++        // TK64: material ubershader, only created while materials are on (tk64_material.h). Null otherwise.
++        std::unique_ptr<RasterShaderUber> shaderUberMaterial;
+         OptimizerCacheSPIRV optimizerCacheSPIRV;
+         std::mutex submissionMutex;
+         std::queue<ShaderDescription> descQueue;
+@@ -54,6 +57,7 @@ namespace RT64 {
+         void destroyAll();
+         RasterShader *getGPUShader(const ShaderDescription &desc);
+         RasterShaderUber *getGPUShaderUber() const;
++        RasterShaderUber *getGPUShaderUberMaterial() const;
+         uint32_t shaderCount();
+     };
+ };
+\ No newline at end of file
+diff --git a/src/render/rt64_shader_library.cpp b/src/render/rt64_shader_library.cpp
+index 83a78a0..e3bf02d 100644
+--- a/src/render/rt64_shader_library.cpp
++++ b/src/render/rt64_shader_library.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "rt64_shader_library.h"
+ 
++#include "tk64/tk64_material.h"
++
+ #include "common/rt64_common.h"
+ #include "shared/rt64_render_target_copy.h"
+ #include "shared/rt64_rsp_vertex_test_z.h"
+@@ -31,6 +33,7 @@
+ #include "shaders/RSPVertexTestZCS.hlsl.spirv.h"
+ #include "shaders/RSPVertexTestZCSMS.hlsl.spirv.h"
+ #include "shaders/RSPWorldCS.hlsl.spirv.h"
++#include "shaders/MaterialWorldCS.hlsl.spirv.h"
+ #include "shaders/RtCopyColorToDepthPS.hlsl.spirv.h"
+ #include "shaders/RtCopyColorToDepth2XPS.hlsl.spirv.h"
+ #include "shaders/RtCopyColorToDepth4XPS.hlsl.spirv.h"
+@@ -77,6 +80,7 @@
+ #   include "shaders/RSPVertexTestZCS.hlsl.dxil.h"
+ #   include "shaders/RSPVertexTestZCSMS.hlsl.dxil.h"
+ #   include "shaders/RSPWorldCS.hlsl.dxil.h"
++#   include "shaders/MaterialWorldCS.hlsl.dxil.h"
+ #   include "shaders/RtCopyColorToDepthPS.hlsl.dxil.h"
+ #   include "shaders/RtCopyColorToDepth2XPS.hlsl.dxil.h"
+ #   include "shaders/RtCopyColorToDepth4XPS.hlsl.dxil.h"
+@@ -122,6 +126,7 @@
+ #   include "shaders/RSPVertexTestZCS.hlsl.metal.h"
+ #   include "shaders/RSPVertexTestZCSMS.hlsl.metal.h"
+ #   include "shaders/RSPWorldCS.hlsl.metal.h"
++#   include "shaders/MaterialWorldCS.hlsl.metal.h"
+ #   include "shaders/RtCopyColorToDepthPS.hlsl.metal.h"
+ #   include "shaders/RtCopyColorToDepth2XPS.hlsl.metal.h"
+ #   include "shaders/RtCopyColorToDepth4XPS.hlsl.metal.h"
+@@ -553,6 +558,20 @@ namespace RT64 {
+             rspWorld.pipeline = device->createComputePipeline(pipelineDesc);
+         }
+ 
++        // TK64: Material World, only where materials can be turned on (tk64_material.h).
++        if (tk64::materialsAvailable()) {
++            MaterialWorldDescriptorSet descriptorSet;
++            layoutBuilder.begin();
++            layoutBuilder.addPushConstant(0, 0, sizeof(uint32_t) * 4, RenderShaderStageFlag::COMPUTE);
++            layoutBuilder.addDescriptorSet(descriptorSet);
++            layoutBuilder.end();
++            materialWorld.pipelineLayout = layoutBuilder.create(device);
++
++            std::unique_ptr<RenderShader> computeShader = device->createShader(CREATE_SHADER_INPUTS(MaterialWorldCSBlobDXIL, MaterialWorldCSBlobSPIRV, MaterialWorldCSBlobMSL, "CSMain", shaderFormat));
++            RenderComputePipelineDesc pipelineDesc(materialWorld.pipelineLayout.get(), computeShader.get(), 64, 1, 1);
++            materialWorld.pipeline = device->createComputePipeline(pipelineDesc);
++        }
++
+         // Texture Copy.
+         {
+             TextureCopyDescriptorSet descriptorSet;
+diff --git a/src/render/rt64_shader_library.h b/src/render/rt64_shader_library.h
+index 641f3ec..449f7bb 100644
+--- a/src/render/rt64_shader_library.h
++++ b/src/render/rt64_shader_library.h
+@@ -47,6 +47,7 @@ namespace RT64 {
+         ShaderRecord rspVertexTestZ;
+         ShaderRecord rspVertexTestZMS;
+         ShaderRecord rspWorld;
++        ShaderRecord materialWorld; // TK64
+         ShaderRecord rtCopyColorToDepth;
+         ShaderRecord rtCopyDepthToColor;
+         ShaderRecord rtCopyColorToDepthMS;
+diff --git a/src/render/rt64_texture_cache.cpp b/src/render/rt64_texture_cache.cpp
+index d79dae0..609307f 100644
+--- a/src/render/rt64_texture_cache.cpp
++++ b/src/render/rt64_texture_cache.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include "tk64/tk64_texture_lod.h"
+ #include "tk64/tk64_texture_residency.h"
++#include "tk64/tk64_material.h"
+ 
+ #include <chrono>
+ 
+@@ -64,6 +65,7 @@ namespace RT64 {
+         replacementDirectories.clear();
+         resolvedHashVersions.clear();
+         fileSystemStreamResolvedPaths.clear();
++        fileSystemResolvedMaterials.clear();
+ 
+         usedTexturePoolSize = 0;
+         cachedTexturePoolSize = 0;
+@@ -108,7 +110,8 @@ namespace RT64 {
+             auto pathIt = resolvedPaths.find(rt64);
+ 
+             // Only consider for removal if the entry has no assigned path.
+-            if (texture.path.empty()) {
++            // TK64: material-only entries are kept; they never have a path.
++            if (texture.path.empty() && texture.material.isEmpty()) {
+                 if (pathIt == resolvedPaths.end()) {
+                     continue;
+                 }
+@@ -237,6 +240,10 @@ namespace RT64 {
+                 textureReplacementReferenceCounted[i] = false;
+                 versions[i]++;
+             }
++
++            // TK64: the replacement map is cleared right after, so references are not returned.
++            textureMaterialMaps[i].fill(nullptr);
++            textureMaterialMapsReferenceCounted[i].fill(false);
+         }
+ 
+         globalVersion++;
+@@ -259,6 +266,11 @@ namespace RT64 {
+             cachedTextureReplacementDimensions.emplace_back();
+             textureReplacementShiftedByHalf.emplace_back(false);
+             textureReplacementReferenceCounted.emplace_back(false);
++            textureMaterialMaps.emplace_back();
++            textureMaterialMaps.back().fill(nullptr);
++            textureMaterialMapsReferenceCounted.emplace_back();
++            textureMaterialMapsReferenceCounted.back().fill(false);
++            textureMaterialShading.emplace_back();
+             textureScales.push_back(IdentityScale);
+             hashes.push_back(0);
+             versions.push_back(0);
+@@ -272,6 +284,9 @@ namespace RT64 {
+         textureReplacements[textureIndex] = nullptr;
+         textureReplacementShiftedByHalf[textureIndex] = false;
+         textureReplacementReferenceCounted[textureIndex] = false;
++        textureMaterialMaps[textureIndex].fill(nullptr);
++        textureMaterialMapsReferenceCounted[textureIndex].fill(false);
++        textureMaterialShading[textureIndex] = tk64::MaterialShading();
+         textureScales[textureIndex] = IdentityScale;
+         hashes[textureIndex] = hash;
+         versions[textureIndex]++;
+@@ -336,10 +351,62 @@ namespace RT64 {
+             versions[i]++;
+         }
+ 
++        // TK64: material maps are swapped the same way.
++        for (size_t i = 0; i < textureMaterialMaps.size(); i++) {
++            for (Texture *&map : textureMaterialMaps[i]) {
++                if (map == oldTexture) {
++                    map = newTexture;
++                    versions[i]++;
++                }
++            }
++        }
++
+         globalVersion++;
+         return true;
+     }
+ 
++    bool TextureMap::setMaterialMap(uint64_t hash, uint32_t slot, Texture *texture, bool referenceCounted, const tk64::MaterialShading &shading) {
++        const auto it = hashMap.find(hash);
++        if ((it == hashMap.end()) || (slot >= tk64::MaterialMapCount)) {
++            return false;
++        }
++
++        if (texture != nullptr) {
++            textureMaterialShading[it->second] = shading;
++        }
++
++        Texture *&bound = textureMaterialMaps[it->second][slot];
++        if (bound == texture) {
++            return false;
++        }
++
++        if ((bound != nullptr) && textureMaterialMapsReferenceCounted[it->second][slot]) {
++            replacementMap.decrementReference(bound);
++        }
++
++        bound = texture;
++        textureMaterialMapsReferenceCounted[it->second][slot] = (texture != nullptr) && referenceCounted;
++        if ((texture != nullptr) && referenceCounted) {
++            replacementMap.incrementReference(texture);
++        }
++
++        versions[it->second]++;
++        globalVersion++;
++        return true;
++    }
++
++    void TextureMap::unbindMaterialMaps(uint32_t textureIndex) {
++        for (uint32_t slot = 0; slot < tk64::MaterialMapCount; slot++) {
++            Texture *&bound = textureMaterialMaps[textureIndex][slot];
++            if ((bound != nullptr) && textureMaterialMapsReferenceCounted[textureIndex][slot]) {
++                replacementMap.decrementReference(bound);
++            }
++
++            bound = nullptr;
++            textureMaterialMapsReferenceCounted[textureIndex][slot] = false;
++        }
++    }
++
+     bool TextureMap::use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf) {
+         textureScale = IdentityScale;
+         hasMipmaps = false;
+@@ -414,6 +481,9 @@ namespace RT64 {
+                 textureReplacements[textureIndex] = nullptr;
+                 textureReplacementShiftedByHalf[textureIndex] = false;
+                 textureReplacementReferenceCounted[textureIndex] = false;
++
++                // TK64: release the material maps of the entry too.
++                unbindMaterialMaps(textureIndex);
+             }
+             // Stop iterating if we reach an entry that has been used in the present.
+             else if (age == 0) {
+@@ -1121,6 +1191,7 @@ namespace RT64 {
+         std::vector<StreamResult> streamResultQueueCopy;
+         std::vector<TextureMapAddition> textureMapAdditions;
+         std::vector<ReplacementMapAddition> replacementMapAdditions;
++        std::vector<MaterialMapAddition> materialMapAdditions;
+         std::vector<ResidencySwap> residencySwaps;
+         std::vector<RenderTextureBarrier> beforeCopyBarriers;
+         std::vector<RenderTextureBarrier> beforeDecodeBarriers;
+@@ -1286,6 +1357,7 @@ namespace RT64 {
+                 }
+ 
+                 replacementMapAdditions.clear();
++                materialMapAdditions.clear();
+                 for (const ReplacementResolvedPath &resolvedPath : resolvedPathQueueCopy) {
+                     Texture *replacementTexture = textureMap.replacementMap.getFromRelativePath(resolvedPath.fileSystemIndex, resolvedPath.relativePath);
+                     Texture *lowMipCacheTexture = nullptr;
+@@ -1349,6 +1421,48 @@ namespace RT64 {
+                         bool referenceCounted = (resolvedPath.resolvedOperation != ReplacementOperation::Preload) && (replacementTexture != lowMipCacheTexture);
+                         replacementMapAdditions.emplace_back(ReplacementMapAddition{ resolvedPath.textureHash, replacementTexture, resolvedPath.resolvedShift, referenceCounted });
+                     }
++
++                    // TK64: material maps stream like colors, from the material's pack. Until a map is loaded, its low mip
++                    // cache version stands in if the pack has one; when it loads, this resolved path is checked again.
++                    for (uint32_t slot = 0; slot < tk64::MaterialMapCount; slot++) {
++                        const std::string &mapPath = resolvedPath.material.paths[slot];
++                        if (mapPath.empty()) {
++                            continue;
++                        }
++
++                        const uint32_t mapFileSystemIndex = resolvedPath.material.fileSystemIndex;
++                        if (mapFileSystemIndex >= textureMap.replacementMap.fileSystems.size()) {
++                            continue;
++                        }
++
++                        Texture *mapTexture = textureMap.replacementMap.getFromRelativePath(mapFileSystemIndex, mapPath);
++                        bool mapReferenceCounted = (mapTexture != nullptr);
++                        if (mapTexture == nullptr) {
++                            auto lowMipCacheIt = textureMap.replacementMap.lowMipCacheTextures.find(mapPath);
++                            if (lowMipCacheIt != textureMap.replacementMap.lowMipCacheTextures.end()) {
++                                mapTexture = lowMipCacheIt->second.texture;
++                                if (!lowMipCacheIt->second.transitioned) {
++                                    afterDecodeBarriers.emplace_back(mapTexture->texture.get(), RenderTextureLayout::SHADER_READ);
++                                    lowMipCacheIt->second.transitioned = true;
++                                }
++                            }
++
++                            auto &streamSet = textureMap.replacementMap.fileSystemStreamSets[mapFileSystemIndex];
++                            if (streamSet.find(mapPath) == streamSet.end()) {
++                                streamSet.insert(mapPath);
++                                streamDescStackMutex.lock();
++                                streamDescStack.push(StreamDescription(mapFileSystemIndex, mapPath, false));
++                                streamDescStackMutex.unlock();
++                                streamDescStackChanged.notify_all();
++                            }
++
++                            textureMap.replacementMap.fileSystemStreamResolvedPaths[mapFileSystemIndex].emplace(mapPath, resolvedPath);
++                        }
++
++                        if (mapTexture != nullptr) {
++                            materialMapAdditions.emplace_back(MaterialMapAddition{ resolvedPath.textureHash, slot, mapTexture, mapReferenceCounted, resolvedPath.material.shading });
++                        }
++                    }
+                 }
+                 
+                 // Execute the copy worker and signal a semaphore so it synchronizes with the direct worker afterwards.
+@@ -1417,6 +1531,21 @@ namespace RT64 {
+                         textureMap.replace(addition.hash, addition.texture, addition.shift == ReplacementShift::Half, addition.referenceCounted);
+                     }
+ 
++                    // TK64: material maps, after their colors.
++                    for (const MaterialMapAddition &addition : materialMapAdditions) {
++                        if (textureMap.setMaterialMap(addition.hash, addition.slot, addition.texture, addition.referenceCounted, addition.shading)) {
++                            tk64::materialStatsAddBoundMap();
++                            if (!tk64::materialDiagnosticPath().empty()) {
++                                tk64::materialDiagnosticLine("bound " + ReplacementDatabase::hashToString(addition.hash) +
++                                    ((addition.slot == tk64::MaterialMapNormal) ? " normal " : " orm ") + std::to_string(addition.texture->width) + "x" +
++                                    std::to_string(addition.texture->height) + " topMip=" + std::to_string(addition.texture->topMip) +
++                                    (addition.referenceCounted ? "" : " (low mip cache)"));
++                            }
++                        }
++                    }
++
++                    materialMapAdditions.clear();
++
+                     // TK64: other top mips of loaded files, now readable by the GPU.
+                     for (const ResidencySwap &swap : residencySwaps) {
+                         if (textureMap.swapReplacement(swap.oldTexture, swap.newTexture)) {
+@@ -1495,6 +1624,25 @@ namespace RT64 {
+                 if (it != fsResolvedPaths.end()) {
+                     // Stop searching for replacements as soon as we find one.
+                     resolvedPaths.emplace_back(it->second);
++
++                    // TK64: the material of the hash may come from any pack.
++                    if (!textureMap.replacementMap.fileSystemResolvedMaterials.empty()) {
++                        const tk64::ResolvedMaterial *material = tk64::findMaterial(textureMap.replacementMap.fileSystemResolvedMaterials,
++                            textureMap.replacementMap.fileSystemHashVersions, hashes, uint32_t(std::size(hashes)));
++
++                        if ((material != nullptr) && tk64::materialsEnabled()) {
++                            resolvedPaths.back().material = tk64::materialMapPaths(*material);
++                        }
++
++                        if (material != nullptr) {
++                            if (tk64::materialStatsAddMatched(material->textureHash) && !tk64::materialDiagnosticPath().empty()) {
++                                tk64::materialDiagnosticLine("matched " + ReplacementDatabase::hashToString(material->textureHash) +
++                                    " color pack " + std::to_string(it->second.fileSystemIndex) + " material pack " + std::to_string(material->fileSystemIndex) +
++                                    " normal=" + material->normalPath + " orm=" + material->ormPath);
++                            }
++                        }
++                    }
++
+                     break;
+                 }
+             }
+@@ -1548,6 +1696,29 @@ namespace RT64 {
+                     entry.state.mipCount = tk64StreamableMipCount(replacement);
+                     entry.updateLod = std::min(entry.updateLod, fileLod);
+                     entry.drawn = true;
++
++                    // TK64: material maps bound to this entry are needed at the same detail as their color.
++                    const uint32_t colorWidth = (replacement->fullWidth != 0) ? replacement->fullWidth : replacement->width;
++                    for (Texture *map : textureMap.textureMaterialMaps[textureIndex]) {
++                        if (map == nullptr) {
++                            continue;
++                        }
++
++                        auto mapIt = replacementMap.loadedTextureReverseMap.find(map);
++                        if (mapIt == replacementMap.loadedTextureReverseMap.end()) {
++                            continue; // Low mip cache stand-in.
++                        }
++
++                        const uint32_t mapWidth = (map->fullWidth != 0) ? map->fullWidth : map->width;
++                        ResidencyEntry &mapEntry = residencyEntries[mapIt->second->first];
++                        mapEntry.fileSystemIndex = mapIt->second->second.fileSystemIndex;
++                        mapEntry.relativePath = mapIt->second->second.relativePath;
++                        mapEntry.state.currentTopMip = map->topMip;
++                        mapEntry.loadedBytes = map->memorySize;
++                        mapEntry.state.mipCount = tk64StreamableMipCount(map);
++                        mapEntry.updateLod = std::min(mapEntry.updateLod, tk64::materialMapLod(fileLod, colorWidth, mapWidth));
++                        mapEntry.drawn = true;
++                    }
+                 }
+             }
+             else {
+@@ -1835,6 +2006,9 @@ namespace RT64 {
+         std::vector<std::unordered_map<uint64_t, ReplacementResolvedPath>> fileSystemResolvedPaths;
+         std::vector<uint32_t> fileSystemHashVersions;
+         std::vector<std::unordered_set<std::string>> fileSystemStreamSets;
++        std::vector<tk64::ResolvedMaterialMap> fileSystemResolvedMaterials(replacementDirectories.size());
++        bool anyMaterials = false;
++        tk64::materialStatsReset();
+         for (const ReplacementDirectory &replacementDirectory : replacementDirectories) {
+             if (std::filesystem::is_regular_file(replacementDirectory.dirOrZipPath)) {
+                 std::unique_ptr<FileSystem> fileSystem = FileSystemZip::create(replacementDirectory.dirOrZipPath, replacementDirectory.zipBasePath);
+@@ -1888,6 +2062,22 @@ namespace RT64 {
+                             fileSystemHashVersions[i] = db.config.hashVersion;
+                             knownHashVersions.insert(db.config.hashVersion);
+ 
++                            // TK64: materials of the pack.
++                            ReplacementDatabase::MaterialResolveResult materialResult;
++                            db.resolveMaterials(fileSystems[i].get(), uint32_t(i), fileSystemResolvedMaterials[i], materialResult);
++                            tk64::materialStatsAddPack(materialResult.declared, materialResult.resolved, materialResult.missingMaps, materialResult.invalid, materialResult.versionSkipped);
++                            anyMaterials = anyMaterials || !fileSystemResolvedMaterials[i].empty();
++                            if (!tk64::materialDiagnosticPath().empty() && ((materialResult.declared + materialResult.invalid + materialResult.versionSkipped) > 0)) {
++                                tk64::materialDiagnosticLine("pack " + std::to_string(i) + " " + replacementDirectories[i].dirOrZipPath.u8string() +
++                                    ": materialVersion=" + std::to_string(db.config.materialVersion) + " declared=" + std::to_string(materialResult.declared) +
++                                    " resolved=" + std::to_string(materialResult.resolved) + " missingMaps=" + std::to_string(materialResult.missingMaps) +
++                                    " invalid=" + std::to_string(materialResult.invalid) + " versionSkipped=" + std::to_string(materialResult.versionSkipped));
++
++                                for (const std::string &problem : materialResult.problems) {
++                                    tk64::materialDiagnosticLine("  " + problem);
++                                }
++                            }
++
+                             if (textureMap.replacementMap.fileSystemIsDirectory) {
+                                 textureMap.replacementMap.directoryDatabase = std::move(db);
+                             }
+@@ -1929,6 +2119,14 @@ namespace RT64 {
+         textureMap.replacementMap.fileSystemHashVersions = std::move(fileSystemHashVersions);
+         textureMap.replacementMap.fileSystemStreamSets = std::move(fileSystemStreamSets);
+         textureMap.replacementMap.fileSystemStreamResolvedPaths.resize(fileSystemCount);
++        if (anyMaterials) {
++            textureMap.replacementMap.fileSystemResolvedMaterials = std::move(fileSystemResolvedMaterials);
++        }
++        else {
++            textureMap.replacementMap.fileSystemResolvedMaterials.clear();
++        }
++
++        tk64::materialDiagnosticWriteStats("load");
+ 
+         // Queue all textures that must be preloaded to the stream queues.
+         bool texturesPreloaded = false;
+diff --git a/src/render/rt64_texture_cache.h b/src/render/rt64_texture_cache.h
+index bca4b7d..0cecca7 100644
+--- a/src/render/rt64_texture_cache.h
++++ b/src/render/rt64_texture_cache.h
+@@ -4,6 +4,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <atomic>
+ #include <condition_variable>
+ #include <filesystem>
+@@ -89,6 +90,9 @@ namespace RT64 {
+         std::vector<uint32_t> fileSystemHashVersions;
+         std::vector<std::unordered_set<std::string>> fileSystemStreamSets;
+         std::vector<std::unordered_multimap<std::string, ReplacementResolvedPath>> fileSystemStreamResolvedPaths;
++
++        // TK64: materials of each pack, by the texture hash of that pack's hash version. See docs/specs/materials.md.
++        std::vector<tk64::ResolvedMaterialMap> fileSystemResolvedMaterials;
+         std::vector<ReplacementDirectory> replacementDirectories;
+         uint64_t usedTexturePoolSize = 0;
+         uint64_t cachedTexturePoolSize = 0;
+@@ -125,6 +129,15 @@ namespace RT64 {
+         bool referenceCounted = false;
+     };
+ 
++    // TK64: a material map texture to bind to the cache entry of a hash.
++    struct MaterialMapAddition {
++        uint64_t hash = 0;
++        uint32_t slot = 0;
++        Texture *texture = nullptr;
++        bool referenceCounted = false;
++        tk64::MaterialShading shading;
++    };
++
+     struct TextureMap {
+         std::unordered_map<uint64_t, uint32_t> hashMap;
+         std::vector<Texture *> textures;
+@@ -133,6 +146,11 @@ namespace RT64 {
+         std::vector<interop::float3> cachedTextureReplacementDimensions;
+         std::vector<bool> textureReplacementShiftedByHalf;
+         std::vector<bool> textureReplacementReferenceCounted;
++
++        // TK64: material maps bound to each entry (tk64::MaterialMapSlot), and whether each one is reference counted.
++        std::vector<std::array<Texture *, tk64::MaterialMapCount>> textureMaterialMaps;
++        std::vector<std::array<bool, tk64::MaterialMapCount>> textureMaterialMapsReferenceCounted;
++        std::vector<tk64::MaterialShading> textureMaterialShading;
+         std::vector<interop::float2> textureScales;
+         std::vector<uint64_t> hashes;
+         std::vector<uint32_t> freeSpaces;
+@@ -155,6 +173,11 @@ namespace RT64 {
+         // The caller retires oldTexture through evictedTextures. Returns false and changes nothing if the file is not
+         // reference counted.
+         bool swapReplacement(Texture *oldTexture, Texture *newTexture);
++
++        // TK64: binds a material map to the entry of hash (nullptr unbinds), with reference counting like replace().
++        // Returns true if the bound texture changed.
++        bool setMaterialMap(uint64_t hash, uint32_t slot, Texture *texture, bool referenceCounted, const tk64::MaterialShading &shading);
++        void unbindMaterialMaps(uint32_t textureIndex);
+         bool use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf);
+         bool evict(uint64_t submissionFrame, std::vector<uint64_t> &evictedHashes);
+         void incrementLock();
+diff --git a/src/render/rt64_vertex_processor.cpp b/src/render/rt64_vertex_processor.cpp
+index ee48dad..5bd025b 100644
+--- a/src/render/rt64_vertex_processor.cpp
++++ b/src/render/rt64_vertex_processor.cpp
+@@ -11,6 +11,7 @@ namespace RT64 {
+ 
+     VertexProcessor::VertexProcessor(RenderDevice *device) {
+         descriptorSet = std::make_unique<RSPWorldDescriptorSet>(device);
++        materialDescriptorSet = std::make_unique<MaterialWorldDescriptorSet>(device);
+     }
+ 
+     VertexProcessor::~VertexProcessor() { }
+@@ -23,6 +24,20 @@ namespace RT64 {
+         worldCB.prevFrameWeight = p.prevFrameWeight;
+         worldCB.curFrameWeight = p.curFrameWeight;
+         p.outputBuffers->worldPosBuffer.computedSize += worldCB.vertexCount * sizeof(float) * 4;
++        positionsOnly = p.positionsOnly;
++        if (positionsOnly) {
++            materialDescriptorSet->setBuffer(materialDescriptorSet->srcPos, p.drawBuffers->positionBuffer.get(), p.drawBuffers->positionBuffer.getView(0));
++            materialDescriptorSet->setBuffer(materialDescriptorSet->srcVel, p.drawBuffers->velocityBuffer.get(), p.drawBuffers->velocityBuffer.getView(0));
++            materialDescriptorSet->setBuffer(materialDescriptorSet->srcIndices, p.drawBuffers->worldIndicesBuffer.get(), p.drawBuffers->worldIndicesBuffer.getView(0));
++            materialDescriptorSet->setBuffer(materialDescriptorSet->worldMats, p.drawBuffers->worldTransformsBuffer.get(), RenderBufferStructuredView(sizeof(interop::float4x4)));
++            materialDescriptorSet->setBuffer(materialDescriptorSet->dstPos, p.outputBuffers->worldPosBuffer.buffer.get(), RenderBufferStructuredView(sizeof(float) * 4));
++            materialDescriptorSet->setBuffer(materialDescriptorSet->srcViewProjIndices, p.drawBuffers->viewProjIndicesBuffer.get(), p.drawBuffers->viewProjIndicesBuffer.getView(0));
++            materialDescriptorSet->setBuffer(materialDescriptorSet->viewProjMats, p.drawBuffers->viewProjTransformsBuffer.get(), RenderBufferStructuredView(sizeof(interop::float4x4)));
++            materialDescriptorSet->setBuffer(materialDescriptorSet->dstEye, p.outputBuffers->materialEyeBuffer.buffer.get(), RenderBufferStructuredView(sizeof(float) * 4));
++            p.outputBuffers->materialEyeBuffer.computedSize = p.outputBuffers->worldPosBuffer.computedSize;
++            return;
++        }
++
+         p.outputBuffers->worldNormBuffer.computedSize += worldCB.vertexCount * sizeof(float) * 4;
+         p.outputBuffers->worldVelBuffer.computedSize += worldCB.vertexCount * sizeof(float) * 4;
+         
+@@ -43,6 +58,29 @@ namespace RT64 {
+             return;
+         }
+ 
++        if (positionsOnly) {
++            const uint32_t ThreadGroupSize = 64;
++            const uint32_t dispatchCount = (worldCB.vertexCount + ThreadGroupSize - 1) / ThreadGroupSize;
++            const RenderBufferBarrier writeBarriers[] = {
++                RenderBufferBarrier(outputBuffers->worldPosBuffer.buffer.get(), RenderBufferAccess::WRITE),
++                RenderBufferBarrier(outputBuffers->materialEyeBuffer.buffer.get(), RenderBufferAccess::WRITE)
++            };
++
++            worker->commandList->barriers(RenderBarrierStage::COMPUTE, writeBarriers, uint32_t(std::size(writeBarriers)));
++            worker->commandList->setPipeline(shaderLibrary->materialWorld.pipeline.get());
++            worker->commandList->setComputePipelineLayout(shaderLibrary->materialWorld.pipelineLayout.get());
++            worker->commandList->setComputePushConstants(0, &worldCB);
++            worker->commandList->setComputeDescriptorSet(materialDescriptorSet->get(), 0);
++            worker->commandList->dispatch(dispatchCount, 1, 1);
++            const RenderBufferBarrier readBarriers[] = {
++                RenderBufferBarrier(outputBuffers->worldPosBuffer.buffer.get(), RenderBufferAccess::READ),
++                RenderBufferBarrier(outputBuffers->materialEyeBuffer.buffer.get(), RenderBufferAccess::READ)
++            };
++
++            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, readBarriers, uint32_t(std::size(readBarriers)));
++            return;
++        }
++
+         RenderBufferBarrier beforeBarriers[] = {
+             RenderBufferBarrier(outputBuffers->worldPosBuffer.buffer.get(), RenderBufferAccess::WRITE),
+             RenderBufferBarrier(outputBuffers->worldNormBuffer.buffer.get(), RenderBufferAccess::WRITE),
+diff --git a/src/render/rt64_vertex_processor.h b/src/render/rt64_vertex_processor.h
+index c90b949..e969943 100644
+--- a/src/render/rt64_vertex_processor.h
++++ b/src/render/rt64_vertex_processor.h
+@@ -24,10 +24,16 @@ namespace RT64 {
+             OutputBuffers *outputBuffers = nullptr;
+             float curFrameWeight = 1.0f;
+             float prevFrameWeight = 0.0f;
++
++            // TK64: only world positions, for the material shaders (MaterialWorldCS). Needs only the world transforms,
++            // which are uploaded for every frame, interpolated or not.
++            bool positionsOnly = false;
+         };
+ 
+         WorldCB worldCB;
++        bool positionsOnly = false;
+         std::unique_ptr<RSPWorldDescriptorSet> descriptorSet;
++        std::unique_ptr<MaterialWorldDescriptorSet> materialDescriptorSet;
+ 
+         VertexProcessor(RenderDevice *device);
+         ~VertexProcessor();
+diff --git a/src/shaders/MaterialWorldCS.hlsl b/src/shaders/MaterialWorldCS.hlsl
+new file mode 100644
+index 0000000..80f5b0d
+--- /dev/null
++++ b/src/shaders/MaterialWorldCS.hlsl
+@@ -0,0 +1,74 @@
++//
++// TK64
++//
++// Copyright (c) 2026 The TK64 contributors. Licensed under the MIT license. See LICENSE file for details.
++//
++// World position of every vertex for the material shaders (docs/specs/materials.md). Same transform and vertex
++// interpolation as RSPWorldCS, without normals or velocities, so it only needs the world transforms that are always
++// uploaded (interpolated ones when the frame is interpolated). Also the camera position of the vertex, from the null
++// point of its view-projection (the point every clip ray starts from), for parallax.
++//
++
++#define GROUP_SIZE 64
++
++struct MaterialWorldCB {
++    uint vertexStart;
++    uint vertexCount;
++    float prevFrameWeight;
++    float curFrameWeight;
++};
++
++[[vk::push_constant]] ConstantBuffer<MaterialWorldCB> gConstants : register(b0);
++Buffer<float> srcPos : register(t1);
++Buffer<float> srcVel : register(t2);
++Buffer<uint> srcIndices : register(t3);
++StructuredBuffer<float4x4> worldMats : register(t4);
++RWStructuredBuffer<float4> dstPos : register(u5);
++Buffer<uint> srcViewProjIndices : register(t6);
++StructuredBuffer<float4x4> viewProjMats : register(t7);
++RWStructuredBuffer<float4> dstEye : register(u8);
++
++float det3(float3 a, float3 b, float3 c) {
++    return dot(a, cross(b, c));
++}
++
++// Camera of a view-projection: the homogeneous point clip x, y and w all map to zero. w = 1 with the position for a
++// perspective projection; w = 0 with the direction towards the camera for an orthographic one.
++float4 cameraOf(float4x4 m) {
++    const float4 a = m[0];
++    const float4 b = m[1];
++    const float4 c = m[3];
++    float4 e;
++    e.x = det3(a.yzw, b.yzw, c.yzw);
++    e.y = -det3(a.xzw, b.xzw, c.xzw);
++    e.z = det3(a.xyw, b.xyw, c.xyw);
++    e.w = -det3(a.xyz, b.xyz, c.xyz);
++    const float scale = max(max(abs(e.x), abs(e.y)), max(abs(e.z), abs(e.w)));
++    if (!(scale > 0.0f)) {
++        return float4(0.0f, 1.0f, 0.0f, 0.0f);
++    }
++
++    e /= scale;
++    if (abs(e.w) > 1e-6f) {
++        return float4(e.xyz / e.w, 1.0f);
++    }
++
++    // Orthographic: towards the camera is where clip z decreases.
++    const float3 direction = normalize(e.xyz);
++    return float4((dot(m[2].xyz, direction) > 0.0f) ? -direction : direction, 0.0f);
++}
++
++[numthreads(GROUP_SIZE, 1, 1)]
++void CSMain(uint vertexIndex : SV_DispatchThreadID) {
++    if (vertexIndex >= gConstants.vertexCount) {
++        return;
++    }
++
++    const uint vertexOffsetIndex = gConstants.vertexStart + vertexIndex;
++    const uint transformIndex = srcIndices[vertexOffsetIndex];
++    const uint posIndex = vertexOffsetIndex * 3;
++    const float3 pos = float3(srcPos[posIndex + 0], srcPos[posIndex + 1], srcPos[posIndex + 2]);
++    const float3 vel = float3(srcVel[posIndex + 0], srcVel[posIndex + 1], srcVel[posIndex + 2]);
++    dstPos[vertexOffsetIndex] = mul(worldMats[transformIndex], float4(pos - vel * (1.0f - gConstants.curFrameWeight), 1.0f));
++    dstEye[vertexOffsetIndex] = cameraOf(viewProjMats[srcViewProjIndices[vertexOffsetIndex]]);
++}
+diff --git a/src/shaders/RasterPS.hlsl b/src/shaders/RasterPS.hlsl
+index e7895c3..0d37fc3 100644
+--- a/src/shaders/RasterPS.hlsl
++++ b/src/shaders/RasterPS.hlsl
+@@ -45,9 +45,223 @@ float sampleBackgroundDepth(int2 pixelPos, uint sampleCount) {
+ }
+ #endif
+ 
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++// TK64: material relighting (docs/specs/materials.md). The game already bakes its light into the shade color, so the
++// normal map only rescales it by L(mapped normal) / L(geometric normal) under a default light: a flat map changes nothing.
++static const uint MaterialModeLit = 3;
++static const uint MaterialModeRatio = 4;
++static const float MaterialRatioMax = 2.0f;
++
++float tk64DefaultLight(float3 n) {
++    // Default light (layer 1): a fixed world direction from above, tilted, plus a hemispherical sky.
++    const float3 sunDirection = normalize(float3(0.35f, 1.0f, 0.25f));
++    const float sky = 0.5f + 0.5f * n.y;
++    return 0.25f + 0.15f * sky + 0.6f * max(dot(n, sunDirection), 0.0f);
++}
++
++float2 tk64SampleMaterialMap(uint textureIndex, uint cms, uint cmt, float2 uv, float2 ddxUV, float2 ddyUV) {
++    const uint modeS = (cms & G_TX_MIRROR) ? 1 : ((cms & G_TX_CLAMP) ? 2 : 0);
++    const uint modeT = (cmt & G_TX_MIRROR) ? 1 : ((cmt & G_TX_CLAMP) ? 2 : 0);
++    TEXTURE_TYPE texture = TEXTURE_SELECT(textureIndex);
++    switch (modeS * 3 + modeT) {
++        case 0: return TEXTURE_SAMPLE_GRAD(texture, gLinearWrapWrapSampler, uv, ddxUV, ddyUV).rg;
++        case 1: return TEXTURE_SAMPLE_GRAD(texture, gLinearWrapMirrorSampler, uv, ddxUV, ddyUV).rg;
++        case 2: return TEXTURE_SAMPLE_GRAD(texture, gLinearWrapClampSampler, uv, ddxUV, ddyUV).rg;
++        case 3: return TEXTURE_SAMPLE_GRAD(texture, gLinearMirrorWrapSampler, uv, ddxUV, ddyUV).rg;
++        case 4: return TEXTURE_SAMPLE_GRAD(texture, gLinearMirrorMirrorSampler, uv, ddxUV, ddyUV).rg;
++        case 5: return TEXTURE_SAMPLE_GRAD(texture, gLinearMirrorClampSampler, uv, ddxUV, ddyUV).rg;
++        case 6: return TEXTURE_SAMPLE_GRAD(texture, gLinearClampWrapSampler, uv, ddxUV, ddyUV).rg;
++        case 7: return TEXTURE_SAMPLE_GRAD(texture, gLinearClampMirrorSampler, uv, ddxUV, ddyUV).rg;
++        default: return TEXTURE_SAMPLE_GRAD(texture, gLinearClampClampSampler, uv, ddxUV, ddyUV).rg;
++    }
++}
++
++float4 tk64SampleMaterialMap4(uint textureIndex, uint cms, uint cmt, float2 uv, float2 ddxUV, float2 ddyUV) {
++    const uint modeS = (cms & G_TX_MIRROR) ? 1 : ((cms & G_TX_CLAMP) ? 2 : 0);
++    const uint modeT = (cmt & G_TX_MIRROR) ? 1 : ((cmt & G_TX_CLAMP) ? 2 : 0);
++    TEXTURE_TYPE texture = TEXTURE_SELECT(textureIndex);
++    switch (modeS * 3 + modeT) {
++        case 0: return TEXTURE_SAMPLE_GRAD(texture, gLinearWrapWrapSampler, uv, ddxUV, ddyUV);
++        case 1: return TEXTURE_SAMPLE_GRAD(texture, gLinearWrapMirrorSampler, uv, ddxUV, ddyUV);
++        case 2: return TEXTURE_SAMPLE_GRAD(texture, gLinearWrapClampSampler, uv, ddxUV, ddyUV);
++        case 3: return TEXTURE_SAMPLE_GRAD(texture, gLinearMirrorWrapSampler, uv, ddxUV, ddyUV);
++        case 4: return TEXTURE_SAMPLE_GRAD(texture, gLinearMirrorMirrorSampler, uv, ddxUV, ddyUV);
++        case 5: return TEXTURE_SAMPLE_GRAD(texture, gLinearMirrorClampSampler, uv, ddxUV, ddyUV);
++        case 6: return TEXTURE_SAMPLE_GRAD(texture, gLinearClampWrapSampler, uv, ddxUV, ddyUV);
++        case 7: return TEXTURE_SAMPLE_GRAD(texture, gLinearClampMirrorSampler, uv, ddxUV, ddyUV);
++        default: return TEXTURE_SAMPLE_GRAD(texture, gLinearClampClampSampler, uv, ddxUV, ddyUV);
++    }
++}
++
++// Scale from the vertex UVs to the replacement's normalized coordinates, and the offset (see sampleTexture()).
++void tk64MaterialUVTransform(OtherMode otherMode, RenderFlags renderFlags, const RDPTile rdpTile, const GPUTile gpuTile, out float2 uvScale, out float2 uvOffset) {
++    const bool applyCorrection = (otherMode.textPersp() != G_TP_PERSP) && !renderFlagRect(renderFlags);
++    const float perspCorrectionMod = applyCorrection ? 0.5f : 1.0f;
++    const float2 textureSize = max(gpuTile.textureDimensions.xy, float2(1.0f, 1.0f));
++    uvScale = perspCorrectionMod * float2(rdpTile.shifts, rdpTile.shiftt) * gpuTile.tcScale / textureSize;
++    uvOffset = -((float2(rdpTile.uls, rdpTile.ult) * gpuTile.ulScale) / 4.0f) / textureSize;
++    if (gpuTileFlagShiftedByHalf(gpuTile.flags)) {
++        uvOffset += (0.5f * gpuTile.tcScale) / textureSize;
++    }
++}
++
++// Parallax occlusion mapping: the offset, in vertex UV units, from where the eye ray enters the surface to where it
++// meets the height in the ORM map's alpha (white = top). GPUTile::padding2 holds that map's descriptor index + 1 in the
++// low 16 bits and the depth (fraction of the texture's width, over MaterialParallaxDepthRange) in the high 16 bits.
++static const float MaterialParallaxDepthRange = 0.25f;
++
++float2 tk64ParallaxOffset(OtherMode otherMode, RenderFlags renderFlags, float2 vertexUV, float2 ddxVertexUV, float2 ddyVertexUV,
++    const RDPTile rdpTile, const GPUTile gpuTile, float3 worldPos, float3 worldPosDx, float3 worldPosDy, float4 eye)
++{
++    float2 uvScale, uvOffset;
++    tk64MaterialUVTransform(otherMode, renderFlags, rdpTile, gpuTile, uvScale, uvOffset);
++    const float2 uv = vertexUV * uvScale + uvOffset;
++    const float2 du1 = ddxVertexUV * uvScale;
++    const float2 du2 = ddyVertexUV * uvScale;
++
++    // Surface derivatives along the normalized U and V from the screen derivatives.
++    const float det = du1.x * du2.y - du2.x * du1.y;
++    if (!(abs(det) > 1e-20f)) {
++        return float2(0.0f, 0.0f);
++    }
++
++    const float3 dPdu = (worldPosDx * du2.y - worldPosDy * du1.y) / det;
++    const float3 dPdv = (worldPosDy * du1.x - worldPosDx * du2.x) / det;
++    const float3 normalCross = cross(worldPosDy, worldPosDx);
++    const float normalLength = length(normalCross);
++    const float uLength = length(dPdu);
++    if (!(normalLength > 0.0f) || !(uLength > 0.0f)) {
++        return float2(0.0f, 0.0f);
++    }
++
++    // Towards the camera; the face normal faces the camera.
++    const float3 normal = normalCross / normalLength;
++    const float3 toEye = (eye.w > 0.5f) ? (eye.xyz - worldPos) : eye.xyz;
++    const float toEyeLength = length(toEye);
++    if (!(toEyeLength > 0.0f)) {
++        return float2(0.0f, 0.0f);
++    }
++
++    const float3 view = toEye / toEyeLength;
++    const float viewUp = max(dot(view, normal), 0.2f);
++
++    // The view in the (U, V) basis of the surface, then the UV shift of the whole depth.
++    const float3 viewPlane = view - normal * dot(view, normal);
++    const float g11 = dot(dPdu, dPdu);
++    const float g12 = dot(dPdu, dPdv);
++    const float g22 = dot(dPdv, dPdv);
++    const float gDet = g11 * g22 - g12 * g12;
++    if (!(gDet > 0.0f)) {
++        return float2(0.0f, 0.0f);
++    }
++
++    const float r1 = dot(dPdu, viewPlane);
++    const float r2 = dot(dPdv, viewPlane);
++    const float2 viewUV = float2(g22 * r1 - g12 * r2, g11 * r2 - g12 * r1) / gDet;
++    const float depth = float(gpuTile.padding2 >> 16) / 65535.0f * MaterialParallaxDepthRange;
++    const float depthWorld = depth * uLength;
++    const float2 fullShift = -viewUV * (depthWorld / viewUp);
++
++    // March down from the top in layers, more of them at grazing angles; refine between the last two.
++    const uint heightIndex = (gpuTile.padding2 & 0xFFFFU) - 1U;
++    const float layerCount = lerp(32.0f, 8.0f, viewUp);
++    const float layerStep = 1.0f / layerCount;
++    float layerDepth = 0.0f;
++    float2 currentUV = uv;
++    float surfaceDepth = 1.0f - tk64SampleMaterialMap4(heightIndex, rdpTile.cms, rdpTile.cmt, currentUV, du1, du2).a;
++    float previousLayerDepth = 0.0f;
++    float previousSurfaceDepth = surfaceDepth;
++    [loop]
++    for (uint i = 0; (i < 32) && (layerDepth < surfaceDepth); i++) {
++        previousLayerDepth = layerDepth;
++        previousSurfaceDepth = surfaceDepth;
++        layerDepth += layerStep;
++        currentUV = uv + fullShift * layerDepth;
++        surfaceDepth = 1.0f - tk64SampleMaterialMap4(heightIndex, rdpTile.cms, rdpTile.cmt, currentUV, du1, du2).a;
++        if (layerDepth >= 1.0f) {
++            break;
++        }
++    }
++
++    const float after = surfaceDepth - layerDepth;
++    const float before = previousSurfaceDepth - previousLayerDepth;
++    const float weight = (abs(before - after) > 1e-6f) ? saturate(before / (before - after)) : 1.0f;
++    const float hitDepth = lerp(previousLayerDepth, layerDepth, weight);
++    const float2 shiftUV = fullShift * hitDepth;
++    return all(isfinite(shiftUV)) ? (shiftUV / max(abs(uvScale), float2(1e-12f, 1e-12f)) * sign(uvScale)) : float2(0.0f, 0.0f);
++}
++
++// Ratio for the shade color from the normal map of TEXEL0's tile. GPUTile::padding0 holds the map's descriptor index + 1
++// (bit 31: green points down), padding1 the strength as float bits.
++float tk64MaterialRatio(OtherMode otherMode, RenderFlags renderFlags, float2 vertexUV, float2 ddxVertexUV, float2 ddyVertexUV,
++    const RDPTile rdpTile, const GPUTile gpuTile, float3 worldPosDx, float3 worldPosDy)
++{
++    // Normalized coordinates of the replacement, as sampleTexture() places the texel coordinates.
++    const bool applyCorrection = (otherMode.textPersp() != G_TP_PERSP) && !renderFlagRect(renderFlags);
++    const float perspCorrectionMod = applyCorrection ? 0.5f : 1.0f;
++    const float2 textureSize = max(gpuTile.textureDimensions.xy, float2(1.0f, 1.0f));
++    const float2 uvScale = perspCorrectionMod * float2(rdpTile.shifts, rdpTile.shiftt) * gpuTile.tcScale / textureSize;
++    float2 uv = vertexUV * uvScale;
++    if (gpuTileFlagShiftedByHalf(gpuTile.flags)) {
++        uv += (0.5f * gpuTile.tcScale) / textureSize;
++    }
++
++    uv -= ((float2(rdpTile.uls, rdpTile.ult) * gpuTile.ulScale) / 4.0f) / textureSize;
++    const float2 ddxUV = ddxVertexUV * uvScale;
++    const float2 ddyUV = ddyVertexUV * uvScale;
++
++    // Tangent-space normal from the two channels (128 is exactly flat), Z rebuilt, strength on the slope.
++    const uint mapIndex = (gpuTile.padding0 & 0x7FFFFFFFU) - 1U;
++    const float2 mapValue = tk64SampleMaterialMap(mapIndex, rdpTile.cms, rdpTile.cmt, uv, ddxUV, ddyUV);
++    float2 slope = clamp((mapValue * 255.0f - 128.0f) / 127.0f, -1.0f, 1.0f);
++    if (all(slope == 0.0f)) {
++        return 1.0f;
++    }
++
++    // Texture V grows down the image: a +Y up (OpenGL) map points its green against V.
++    if ((gpuTile.padding0 & 0x80000000U) == 0) {
++        slope.y = -slope.y;
++    }
++
++    const float slopeZ = sqrt(saturate(1.0f - dot(slope, slope)));
++    const float3 tangentNormal = normalize(float3(slope * asfloat(gpuTile.padding1), slopeZ));
++
++    // Cotangent frame from the derivatives of the world position and the UVs, no tangent buffer.
++    const float3 frameNormalCross = cross(worldPosDx, worldPosDy);
++    const float frameNormalLength = length(frameNormalCross);
++    if (!(frameNormalLength > 0.0f)) {
++        return 1.0f;
++    }
++
++    const float3 frameNormal = frameNormalCross / frameNormalLength;
++    const float3 dp2perp = cross(worldPosDy, frameNormal);
++    const float3 dp1perp = cross(frameNormal, worldPosDx);
++    const float3 tangent = dp2perp * ddxUV.x + dp1perp * ddyUV.x;
++    const float3 bitangent = dp2perp * ddxUV.y + dp1perp * ddyUV.y;
++    const float frameScaleSquared = max(dot(tangent, tangent), dot(bitangent, bitangent));
++    if (!(frameScaleSquared > 0.0f)) {
++        return 1.0f;
++    }
++
++    // The geometric normal faces the camera (the debug view's face normal).
++    const float frameScale = rsqrt(frameScaleSquared);
++    const float3 geometricNormal = -frameNormal;
++    const float3 mappedNormal = normalize(tangent * (frameScale * tangentNormal.x) + bitangent * (frameScale * tangentNormal.y) + geometricNormal * tangentNormal.z);
++    const float ratio = tk64DefaultLight(mappedNormal) / max(tk64DefaultLight(geometricNormal), 1e-3f);
++    return isfinite(ratio) ? clamp(ratio, 0.0f, MaterialRatioMax) : 1.0f;
++}
++#endif
++
+ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float2 vertexUV, float4 vertexSmoothColor, float4 vertexFlatColor,
+-    bool isFrontFace, out float4 resultColor, out float4 resultAlpha) 
++    bool isFrontFace, out float4 resultColor, out float4 resultAlpha
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    , float3 worldPos, float3 worldPosDx, float3 worldPosDy, float4 eye, out float materialRatio
++#endif
++    )
+ {
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    materialRatio = 1.0f;
++#endif
+     const OtherMode otherMode = { rp.omL, rp.omH };
+ #if defined(DYNAMIC_RENDER_PARAMS)
+     if ((otherMode.cycleType() != G_CYC_COPY) && renderFlagCulling(rp.flags) && isFrontFace) {
+@@ -130,6 +344,25 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
+     
+     computeLOD(otherMode, instanceRenderIndices[gConstants.renderIndex].rdpTileCount, instanceRDPParams[instanceIndex].primLOD, lodScale, ddxVertexUV, ddyVertexUV, tileIndex0, tileIndex1, lodFraction);
+ 
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    // TK64: parallax moves every texture lookup of the pixel to where the eye ray meets the height of TEXEL0's map.
++    if ((gConstants.materialMode >= MaterialModeLit) && renderFlagUsesTexture0(rp.flags)) {
++        const uint parallaxTileIndex = instanceRenderIndices[gConstants.renderIndex].rdpTileIndex + tileIndex0;
++        const GPUTile parallaxGpuTile = GPUTiles[parallaxTileIndex];
++        if ((parallaxGpuTile.padding2 != 0) && gpuTileFlagHighRes(parallaxGpuTile.flags)) {
++            RDPTile parallaxRdpTile = RDPTiles[parallaxTileIndex];
++            if (!renderFlagDynamicTiles(rp.flags)) {
++                parallaxRdpTile.cms = renderCMS0(rp.flags);
++                parallaxRdpTile.cmt = renderCMT0(rp.flags);
++            }
++
++            const float2 parallaxShift = tk64ParallaxOffset(otherMode, rp.flags, vertexUV, ddxVertexUV, ddyVertexUV, parallaxRdpTile, parallaxGpuTile, worldPos, worldPosDx, worldPosDy, eye);
++            vertexUV += parallaxShift;
++            lowResUV += parallaxShift;
++        }
++    }
++#endif
++
+     float4 texVal0 = float4(0.0f, 0.0f, 0.0f, 1.0f);
+     float4 texVal1 = float4(0.0f, 0.0f, 0.0f, 1.0f);
+     if (renderFlagUsesTexture0(rp.flags)) {
+@@ -144,6 +377,11 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
+         const GPUTile gpuTile = GPUTiles[globalTileIndex];
+         const float2 textureUV = gpuTileFlagHighRes(gpuTile.flags) ? vertexUV : lowResUV;
+         texVal0 = sampleTexture(otherMode, rp.flags, textureUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, false);
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++        if ((gConstants.materialMode >= MaterialModeLit) && (gpuTile.padding0 != 0) && gpuTileFlagHighRes(gpuTile.flags)) {
++            materialRatio = tk64MaterialRatio(otherMode, rp.flags, vertexUV, ddxVertexUV, ddyVertexUV, rdpTile, gpuTile, worldPosDx, worldPosDy);
++        }
++#endif
+     }
+     
+     if (renderFlagUsesTexture1(rp.flags)) {
+@@ -164,6 +402,12 @@ LIBRARY_EXPORT bool RasterPS(const RenderParams rp, float4 vertexPosition, float
+     
+     // Color combiner.
+     float4 shadeColor = vertexColor;
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    // TK64: relight only the color of the shade; its alpha carries fog and coverage.
++    if (gConstants.materialMode == MaterialModeLit) {
++        shadeColor.rgb *= materialRatio;
++    }
++#endif
+     float4 combinerColor;
+     float alphaCompareValue;
+     ColorCombiner::Inputs ccInputs;
+@@ -287,6 +531,10 @@ void PSMain(
+ #if defined(DYNAMIC_RENDER_PARAMS) || defined(VERTEX_FLAT_COLOR)
+     , nointerpolation in float4 vertexFlatColor : COLOR1
+ #endif
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    , in float3 vertexWorldPos : TEXCOORD1
++    , in float4 vertexEye : TEXCOORD2
++#endif
+ #if defined(DYNAMIC_RENDER_PARAMS)
+     , bool isFrontFace : SV_IsFrontFace
+ #endif
+@@ -303,9 +551,36 @@ void PSMain(
+     float4 resultColor;
+     float4 resultAlpha;
+     float resultDepth;
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    // TK64: derivatives before any discard. The face normal comes from the world positions of the triangle.
++    const float3 worldPosDx = ddx(vertexWorldPos);
++    const float3 worldPosDy = ddy(vertexWorldPos);
++    const float3 faceNormalCross = cross(worldPosDy, worldPosDx);
++#endif
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    float materialRatio;
++    if (!RasterPS(getRenderParams(), vertexPosition, vertexUV, vertexSmoothColor, vertexFlatColor, isFrontFace, resultColor, resultAlpha, vertexWorldPos, worldPosDx, worldPosDy, vertexEye, materialRatio)) {
++        discard;
++    }
++#else
+     if (!RasterPS(getRenderParams(), vertexPosition, vertexUV, vertexSmoothColor, vertexFlatColor, isFrontFace, resultColor, resultAlpha)) {
+         discard;
+     }
++#endif
++
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    if (gConstants.materialMode == 1) {
++        const float faceNormalLength = length(faceNormalCross);
++        const float3 faceNormal = (faceNormalLength > 0.0f) ? (faceNormalCross / faceNormalLength) : float3(0.0f, 0.0f, 0.0f);
++        resultColor.rgb = faceNormal * 0.5f + 0.5f;
++    }
++    else if (gConstants.materialMode == 2) {
++        resultColor.rgb = frac(vertexWorldPos / 256.0f);
++    }
++    else if (gConstants.materialMode == MaterialModeRatio) {
++        resultColor.rgb = materialRatio * 0.5f;
++    }
++#endif
+ 
+     pixelColor = resultColor;
+     pixelAlpha = resultAlpha;
+diff --git a/src/shaders/RasterVS.hlsl b/src/shaders/RasterVS.hlsl
+index 47783f4..36180fc 100644
+--- a/src/shaders/RasterVS.hlsl
++++ b/src/shaders/RasterVS.hlsl
+@@ -69,6 +69,12 @@ void VSMain(
+     in float4 iPosition : POSITION
+     , in float2 iUV : TEXCOORD
+     , in float4 iColor : COLOR
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    // TK64: world position of the vertex (MaterialWorldCS), a fourth vertex stream. Only indexed triangles use the
++    // material ubershader.
++    , in float4 iWorldPos : TEXCOORD1
++    , in float4 iEye : TEXCOORD2
++#endif
+     , out float4 oPosition : SV_POSITION
+     , out float2 oUV : TEXCOORD
+     , out float4 oSmoothColor : COLOR0
+@@ -79,11 +85,19 @@ void VSMain(
+     , out float4 oFlatColor : COLOR1
+ #endif
+ #endif
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    , out float3 oWorldPos : TEXCOORD1
++    , out float4 oEye : TEXCOORD2
++#endif
+ )
+ {
+ #if !defined(DYNAMIC_RENDER_PARAMS) && !defined(VERTEX_FLAT_COLOR)
+     float4 oFlatColor;
+ #endif
+     RasterVS(getRenderParams(), iPosition, iUV, iColor, oPosition, oUV, oSmoothColor, oFlatColor);
++#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
++    oWorldPos = iWorldPos.xyz;
++    oEye = iEye;
++#endif
+ }
+ #endif
+\ No newline at end of file
+diff --git a/src/shared/rt64_raster_params.h b/src/shared/rt64_raster_params.h
+index 0b9f1d6..e5f9b11 100644
+--- a/src/shared/rt64_raster_params.h
++++ b/src/shared/rt64_raster_params.h
+@@ -18,7 +18,10 @@ namespace interop {
+         uint vsFixedDepth;
+         float vsFixedDepthValue;
+ #else
+-        uint3 padding;
++        // TK64: material shading mode of the material ubershader (docs/specs/materials.md): 0 none, 1 debug normals,
++        // 2 debug world positions. Ignored by every other raster shader.
++        uint materialMode;
++        uint2 padding;
+ #endif
+         float2 screenScale;
+         float2 screenOffset;
+diff --git a/src/tk64/tk64_material.cpp b/src/tk64/tk64_material.cpp
+new file mode 100644
+index 0000000..8ba30be
+--- /dev/null
++++ b/src/tk64/tk64_material.cpp
+@@ -0,0 +1,438 @@
++//
++// TK64
++//
++// Copyright (c) 2026 The TK64 contributors. Licensed under the MIT license. See LICENSE file for details.
++//
++
++#include "tk64_material.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cinttypes>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <unordered_set>
++
++namespace tk64 {
++    static bool readFloat(const nlohmann::json &j, const char *key, float minValue, float maxValue, float &value, std::string *error) {
++        auto it = j.find(key);
++        if (it == j.end()) {
++            return true;
++        }
++
++        if (!it->is_number()) {
++            if (error != nullptr) {
++                *error = std::string("\"") + key + "\" is not a number";
++            }
++
++            return false;
++        }
++
++        const double number = it->get<double>();
++        if (!std::isfinite(number)) {
++            if (error != nullptr) {
++                *error = std::string("\"") + key + "\" is not finite";
++            }
++
++            return false;
++        }
++
++        value = std::clamp(float(number), minValue, maxValue);
++        return true;
++    }
++
++    static bool readPath(const nlohmann::json &j, const char *key, std::string &value, std::string *error) {
++        auto it = j.find(key);
++        if (it == j.end() || it->is_null()) {
++            return true;
++        }
++
++        if (!it->is_string()) {
++            if (error != nullptr) {
++                *error = std::string("\"") + key + "\" is not a string";
++            }
++
++            return false;
++        }
++
++        value = it->get<std::string>();
++        std::replace(value.begin(), value.end(), '\\', '/');
++        return true;
++    }
++
++    bool parseMaterial(const nlohmann::json &j, ReplacementMaterial &material, std::string *error) {
++        material = ReplacementMaterial();
++        if (!j.is_object()) {
++            if (error != nullptr) {
++                *error = "material is not an object";
++            }
++
++            return false;
++        }
++
++        ReplacementMaterial parsed;
++        bool valid = readPath(j, "normal", parsed.normal, error) && readPath(j, "orm", parsed.orm, error) &&
++            readFloat(j, "strength", 0.0f, MaterialStrengthMax, parsed.strength, error) &&
++            readFloat(j, "specular", 0.0f, MaterialSpecularMax, parsed.specular, error) &&
++            readFloat(j, "depth", 0.0f, MaterialDepthMax, parsed.depth, error);
++
++        if (valid) {
++            auto normalY = j.find("normalY");
++            if (normalY != j.end()) {
++                if (normalY->is_string() && (normalY->get<std::string>() == "up")) {
++                    parsed.normalY = MaterialNormalY::Up;
++                }
++                else if (normalY->is_string() && (normalY->get<std::string>() == "down")) {
++                    parsed.normalY = MaterialNormalY::Down;
++                }
++                else {
++                    if (error != nullptr) {
++                        *error = "\"normalY\" must be \"up\" or \"down\"";
++                    }
++
++                    valid = false;
++                }
++            }
++        }
++
++        if (valid) {
++            auto normalSpace = j.find("normalSpace");
++            if ((normalSpace != j.end()) && !(normalSpace->is_string() && (normalSpace->get<std::string>() == "tangent"))) {
++                if (error != nullptr) {
++                    *error = "\"normalSpace\" must be \"tangent\"";
++                }
++
++                valid = false;
++            }
++        }
++
++        if (valid) {
++            auto kind = j.find("kind");
++            if ((kind != j.end()) && kind->is_string()) {
++                parsed.kind = kind->get<std::string>();
++            }
++
++            // An animation that is not understood is ignored; the material stays usable without it.
++            auto animation = j.find("animation");
++            if ((animation != j.end()) && animation->is_object()) {
++                auto type = animation->find("type");
++                auto speed = animation->find("speed");
++                if ((type != animation->end()) && type->is_string() && (type->get<std::string>() == "scroll") &&
++                    (speed != animation->end()) && speed->is_array() && (speed->size() == 2) &&
++                    (*speed)[0].is_number() && (*speed)[1].is_number()) {
++                    const double u = (*speed)[0].get<double>();
++                    const double v = (*speed)[1].get<double>();
++                    if (std::isfinite(u) && std::isfinite(v)) {
++                        parsed.animation = MaterialAnimation::Scroll;
++                        parsed.scrollSpeed[0] = float(u);
++                        parsed.scrollSpeed[1] = float(v);
++                    }
++                }
++            }
++        }
++
++        if (valid && parsed.isEmpty()) {
++            if (error != nullptr) {
++                *error = "material has neither \"normal\" nor \"orm\"";
++            }
++
++            valid = false;
++        }
++
++        if (valid) {
++            material = parsed;
++        }
++
++        return valid;
++    }
++
++    void writeMaterial(nlohmann::json &j, const ReplacementMaterial &material) {
++        const ReplacementMaterial defaults;
++        j = nlohmann::json::object();
++        if (!material.normal.empty()) {
++            j["normal"] = material.normal;
++            j["normalSpace"] = "tangent";
++            j["normalY"] = (material.normalY == MaterialNormalY::Up) ? "up" : "down";
++        }
++
++        if (!material.orm.empty()) {
++            j["orm"] = material.orm;
++        }
++
++        if (material.strength != defaults.strength) {
++            j["strength"] = material.strength;
++        }
++
++        if (material.specular != defaults.specular) {
++            j["specular"] = material.specular;
++        }
++
++        if (material.depth != defaults.depth) {
++            j["depth"] = material.depth;
++        }
++
++        if (!material.kind.empty()) {
++            j["kind"] = material.kind;
++        }
++
++        if (material.animation == MaterialAnimation::Scroll) {
++            j["animation"] = { { "type", "scroll" }, { "speed", { material.scrollSpeed[0], material.scrollSpeed[1] } } };
++        }
++    }
++
++    const ResolvedMaterial *findMaterial(const std::vector<ResolvedMaterialMap> &fileSystemMaterials,
++        const std::vector<uint32_t> &fileSystemHashVersions, const uint64_t *hashesByVersion, uint32_t hashVersionCount)
++    {
++        const size_t count = std::min(fileSystemMaterials.size(), fileSystemHashVersions.size());
++        for (size_t i = count; i > 0; i--) {
++            const ResolvedMaterialMap &materials = fileSystemMaterials[i - 1];
++            const uint32_t hashVersion = fileSystemHashVersions[i - 1];
++            if (materials.empty() || (hashVersion >= hashVersionCount)) {
++                continue;
++            }
++
++            auto it = materials.find(hashesByVersion[hashVersion]);
++            if (it != materials.end()) {
++                return &it->second;
++            }
++        }
++
++        return nullptr;
++    }
++
++    MaterialMapPaths materialMapPaths(const ResolvedMaterial &material) {
++        MaterialMapPaths paths;
++        paths.fileSystemIndex = material.fileSystemIndex;
++        paths.paths[MaterialMapNormal] = material.normalPath;
++        paths.paths[MaterialMapOrm] = material.ormPath;
++        paths.shading.strength = material.material.strength;
++        paths.shading.depth = material.material.orm.empty() ? 0.0f : material.material.depth;
++        paths.shading.normalYDown = (material.material.normalY == MaterialNormalY::Down);
++        return paths;
++    }
++
++    static std::atomic<bool> materialsSupported{ false };
++
++    void setMaterialsSupported(bool supported) {
++        materialsSupported.store(supported, std::memory_order_release);
++    }
++
++    static int environmentSwitch(const char *name) {
++        const char *value = std::getenv(name);
++        if ((value == nullptr) || (value[0] == '\0')) {
++            return -1;
++        }
++
++        return (std::strcmp(value, "0") == 0) ? 0 : 1;
++    }
++
++    static std::atomic<uint32_t> materialsRequest{ MaterialRequestOff };
++
++    void requestMaterials(uint32_t request) {
++        materialsRequest.store((request <= MaterialRequestRatio) ? request : uint32_t(MaterialRequestOff), std::memory_order_release);
++    }
++
++    static std::atomic<float> materialsStrengthScale{ 1.0f };
++
++    void requestMaterialStrengthScale(float scale) {
++        if (!std::isfinite(scale)) {
++            scale = 1.0f;
++        }
++
++        materialsStrengthScale.store(std::clamp(scale, 0.0f, MaterialStrengthScaleMax), std::memory_order_release);
++    }
++
++    float materialStrengthScale() {
++        return materialsStrengthScale.load(std::memory_order_acquire);
++    }
++
++    bool materialsAvailable() {
++        static const int killSwitch = environmentSwitch("TK64_MATERIALS");
++        return materialsSupported.load(std::memory_order_acquire) && (killSwitch != 0);
++    }
++
++    bool materialsEnabled() {
++        static const int testSwitch = environmentSwitch("TK64_TEST_MATERIALS");
++        if (!materialsAvailable()) {
++            return false;
++        }
++
++        return (testSwitch == 1) || (materialsRequest.load(std::memory_order_acquire) != MaterialRequestOff);
++    }
++
++    uint32_t materialDebugMode() {
++        static const uint32_t requested = []() -> uint32_t {
++            const char *value = std::getenv("TK64_DEBUG_MATERIALS");
++            if (value == nullptr) {
++                return 0;
++            }
++
++            if (std::strcmp(value, "normals") == 0) {
++                return MaterialRasterNormals;
++            }
++
++            if (std::strcmp(value, "worldpos") == 0) {
++                return MaterialRasterWorldPos;
++            }
++
++            if (std::strcmp(value, "ratio") == 0) {
++                return MaterialRasterRatio;
++            }
++
++            return MaterialRasterOff;
++        }();
++
++        if (!materialsEnabled()) {
++            return MaterialRasterOff;
++        }
++
++        if (requested != MaterialRasterOff) {
++            return requested;
++        }
++
++        return (materialsRequest.load(std::memory_order_acquire) == MaterialRequestRatio) ? uint32_t(MaterialRasterRatio) : uint32_t(MaterialRasterOff);
++    }
++
++    uint32_t materialRasterMode() {
++        if (!materialsEnabled()) {
++            return MaterialRasterOff;
++        }
++
++        const uint32_t debugMode = materialDebugMode();
++        return (debugMode != MaterialRasterOff) ? debugMode : uint32_t(MaterialRasterLit);
++    }
++
++    float materialMapLod(float colorFileLod, uint32_t colorWidth, uint32_t mapWidth) {
++        if (!std::isfinite(colorFileLod) || (colorWidth == 0) || (mapWidth == 0) || (colorWidth == mapWidth)) {
++            return colorFileLod;
++        }
++
++        return colorFileLod + std::log2(float(mapWidth) / float(colorWidth));
++    }
++
++    // Stats.
++
++    struct MaterialStatsState {
++        std::mutex mutex;
++        MaterialDatabaseStats stats;
++        std::unordered_set<uint64_t> matched;
++    };
++
++    static MaterialStatsState &materialStatsState() {
++        static MaterialStatsState state;
++        return state;
++    }
++
++    void materialStatsReset() {
++        MaterialStatsState &state = materialStatsState();
++        std::scoped_lock lock(state.mutex);
++        state.stats = MaterialDatabaseStats();
++        state.matched.clear();
++    }
++
++    void materialStatsAddPack(uint32_t declared, uint32_t resolved, uint32_t missingMaps, uint32_t invalid, uint32_t versionSkipped) {
++        MaterialStatsState &state = materialStatsState();
++        std::scoped_lock lock(state.mutex);
++        if ((declared + invalid + versionSkipped) > 0) {
++            state.stats.packs++;
++        }
++
++        state.stats.declared += declared;
++        state.stats.resolved += resolved;
++        state.stats.missingMaps += missingMaps;
++        state.stats.invalid += invalid;
++        state.stats.versionSkipped += versionSkipped;
++    }
++
++    void materialStatsAddInvalid() {
++        MaterialStatsState &state = materialStatsState();
++        std::scoped_lock lock(state.mutex);
++        state.stats.invalid++;
++    }
++
++    bool materialStatsAddMatched(uint64_t textureHash) {
++        MaterialStatsState &state = materialStatsState();
++        std::scoped_lock lock(state.mutex);
++        if (state.matched.insert(textureHash).second) {
++            state.stats.matchedHashes++;
++            return true;
++        }
++
++        return false;
++    }
++
++    void materialStatsAddBoundMap() {
++        MaterialStatsState &state = materialStatsState();
++        std::scoped_lock lock(state.mutex);
++        state.stats.boundMaps++;
++    }
++
++    MaterialDatabaseStats materialStats() {
++        MaterialStatsState &state = materialStatsState();
++        std::scoped_lock lock(state.mutex);
++        return state.stats;
++    }
++
++    // Diagnostic report.
++
++    const std::string &materialDiagnosticPath() {
++        static const std::string path = []() -> std::string {
++            const char *value = std::getenv("TK64_DIAG_MATERIALS");
++            return ((value != nullptr) && (value[0] != '\0')) ? std::string(value) : std::string();
++        }();
++
++        return path;
++    }
++
++    struct MaterialDiagnosticFile {
++        std::mutex mutex;
++        FILE *file = nullptr;
++        bool failed = false;
++    };
++
++    static MaterialDiagnosticFile &materialDiagnosticFile() {
++        static MaterialDiagnosticFile file;
++        return file;
++    }
++
++    void materialDiagnosticLine(const std::string &line) {
++        const std::string &path = materialDiagnosticPath();
++        if (path.empty()) {
++            return;
++        }
++
++        MaterialDiagnosticFile &diag = materialDiagnosticFile();
++        std::scoped_lock lock(diag.mutex);
++        if ((diag.file == nullptr) && !diag.failed) {
++#   ifdef _WIN32
++            if (fopen_s(&diag.file, path.c_str(), "w") != 0) {
++                diag.file = nullptr;
++            }
++#   else
++            diag.file = std::fopen(path.c_str(), "w");
++#   endif
++            diag.failed = (diag.file == nullptr);
++        }
++
++        if (diag.file != nullptr) {
++            std::fputs(line.c_str(), diag.file);
++            std::fputc('\n', diag.file);
++            std::fflush(diag.file);
++        }
++    }
++
++    void materialDiagnosticWriteStats(const char *event) {
++        if (materialDiagnosticPath().empty()) {
++            return;
++        }
++
++        const MaterialDatabaseStats stats = materialStats();
++        char line[512];
++        snprintf(line, sizeof(line), "%s: packs=%u declared=%u resolved=%u missingMaps=%u invalid=%u versionSkipped=%u matchedHashes=%u boundMaps=%u",
++            event, stats.packs, stats.declared, stats.resolved, stats.missingMaps, stats.invalid, stats.versionSkipped, stats.matchedHashes, stats.boundMaps);
++        materialDiagnosticLine(line);
++    }
++};
+diff --git a/src/tk64/tk64_material.h b/src/tk64/tk64_material.h
+new file mode 100644
+index 0000000..c23ad5c
+--- /dev/null
++++ b/src/tk64/tk64_material.h
+@@ -0,0 +1,188 @@
++//
++// TK64
++//
++// Copyright (c) 2026 The TK64 contributors. Licensed under the MIT license. See LICENSE file for details.
++//
++// Material database of replacement texture packs: optional normal and occlusion/roughness/metal maps attached to a
++// texture hash by the "material" object of an rt64.json entry. Phase M1 of the material plan. See
++// docs/specs/materials.md.
++//
++
++#pragma once
++
++#include <cstdint>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include <json/json.hpp>
++
++namespace tk64 {
++    // Highest "materialVersion" this build reads. A pack with a higher version keeps its colors and loses its materials.
++    constexpr uint32_t MaterialVersionSupported = 1;
++
++    // Direction of the green channel of a tangent-space normal map.
++    enum class MaterialNormalY {
++        Up,   // +Y, OpenGL convention.
++        Down, // -Y, DirectX convention.
++    };
++
++    enum class MaterialAnimation {
++        None,
++        Scroll,
++    };
++
++    // Shader-side limits of the tuning values. Values outside are clamped when parsed.
++    constexpr float MaterialStrengthMax = 4.0f;
++    constexpr float MaterialSpecularMax = 4.0f;
++
++    // Peak-to-valley depth of the height in the ORM map's alpha, as a fraction of the texture's width (parallax).
++    constexpr float MaterialDepthMax = 0.1f;
++
++    // Largest parallax depth the shader receives (material depth times the host's strength scale is clamped to it).
++    constexpr float MaterialParallaxDepthRange = 0.25f;
++
++    struct ReplacementMaterial {
++        std::string normal; // Pack-relative path of the tangent-space normal map.
++        std::string orm;    // Pack-relative path of the map with occlusion (R), roughness (G) and metal (B).
++        MaterialNormalY normalY = MaterialNormalY::Up;
++        float strength = 1.0f;
++        float specular = 0.5f;
++        float depth = 0.0f; // 0: no parallax. Otherwise the ORM map's alpha is a height (white = top).
++        std::string kind; // Informative only.
++        MaterialAnimation animation = MaterialAnimation::None;
++        float scrollSpeed[2] = { 0.0f, 0.0f };
++
++        bool isEmpty() const {
++            return normal.empty() && orm.empty();
++        }
++    };
++
++    // Reads the "material" object of an entry. Unknown keys are ignored. Returns false, leaves the material empty and
++    // describes the reason in error when the object is not usable (no map, a map path that is not a string, an unknown
++    // normalY). Never throws.
++    bool parseMaterial(const nlohmann::json &j, ReplacementMaterial &material, std::string *error);
++
++    // Writes the "material" object. Default values are left out.
++    void writeMaterial(nlohmann::json &j, const ReplacementMaterial &material);
++
++    // A material whose maps were found in one pack.
++    struct ResolvedMaterial {
++        uint32_t fileSystemIndex = 0;
++        uint64_t textureHash = 0;
++        ReplacementMaterial material;
++        std::string normalPath; // Canonical path inside the pack, empty if the material has no normal map.
++        std::string ormPath;    // Canonical path inside the pack, empty if the material has no ORM map.
++    };
++
++    typedef std::unordered_map<uint64_t, ResolvedMaterial> ResolvedMaterialMap;
++
++    // Map files of a material, as the texture cache loads them: ordinary replacement files of the material's pack.
++    enum MaterialMapSlot : uint32_t {
++        MaterialMapNormal = 0,
++        MaterialMapOrm = 1,
++        MaterialMapCount = 2,
++    };
++
++    // Values of a material the raster shader needs next to its maps.
++    struct MaterialShading {
++        float strength = 1.0f;
++        float depth = 0.0f;
++        bool normalYDown = false;
++    };
++
++    struct MaterialMapPaths {
++        uint32_t fileSystemIndex = 0;
++        std::string paths[MaterialMapCount]; // Empty when the material has no map in that slot.
++        MaterialShading shading;
++
++        bool isEmpty() const {
++            return paths[MaterialMapNormal].empty() && paths[MaterialMapOrm].empty();
++        }
++    };
++
++    MaterialMapPaths materialMapPaths(const ResolvedMaterial &material);
++
++    // Whether the texture cache loads material maps next to the colors they belong to and the material ubershader
++    // relights with them. Precedence: TK64_MATERIALS=0 (kill switch) > TK64_TEST_MATERIALS=1 (test) > the host's request
++    // (requestMaterials) > off. Always false unless the backend supports materials (D3D12 or Vulkan). Packs must be
++    // reloaded for a change to apply to the maps. Thread-safe.
++    bool materialsEnabled();
++    void setMaterialsSupported(bool supported);
++
++    // Whether materials can be turned on in this run: the backend supports them and the kill switch is not set. The
++    // material shaders are built when this is true, so the host can turn materials on and off at run time.
++    bool materialsAvailable();
++
++    // Host request (rt64_host_materials.h): MaterialRequestOff, MaterialRequestOn or MaterialRequestRatio (on, with the
++    // relighting ratio shown as gray). Any thread.
++    enum MaterialRequest : uint32_t {
++        MaterialRequestOff = 0,
++        MaterialRequestOn = 1,
++        MaterialRequestRatio = 2,
++    };
++
++    void requestMaterials(uint32_t request);
++
++    // Host scale of every material's strength (the slope of its normal map), clamped to 0..MaterialStrengthScaleMax.
++    // 1 by default. Any thread; applies at the next frame.
++    constexpr float MaterialStrengthScaleMax = 4.0f;
++    void requestMaterialStrengthScale(float scale);
++    float materialStrengthScale();
++
++    // Modes of the material ubershader (RasterParams::materialMode).
++    enum MaterialRasterMode : uint32_t {
++        MaterialRasterOff = 0,      // The material ubershader is not used.
++        MaterialRasterNormals = 1,  // Debug: world face normal as color.
++        MaterialRasterWorldPos = 2, // Debug: world position modulo 256 as color.
++        MaterialRasterLit = 3,      // Normal maps relight the shade color with the default light.
++        MaterialRasterRatio = 4,    // Debug: the relighting ratio as gray (0.5 = no change).
++    };
++
++    // Debug view of the material ubershader, TK64_DEBUG_MATERIALS: "normals", "worldpos" or "ratio" (read once), or the
++    // ratio view the host asked for. 0 when unset or when materials are off.
++    uint32_t materialDebugMode();
++
++    // Mode of the material ubershader: the debug view if one is set, otherwise MaterialRasterLit while materials are on,
++    // otherwise MaterialRasterOff.
++    uint32_t materialRasterMode();
++
++    // Level of detail of a map file from the level its color file was drawn at, both in whole-file levels: maps of
++    // another size than the color sit that many levels away. colorWidth and mapWidth are full (mip 0) widths.
++    float materialMapLod(float colorFileLod, uint32_t colorWidth, uint32_t mapWidth);
++
++    // Material of a texture hash across packs. fileSystemMaterials and fileSystemHashVersions are indexed by pack;
++    // hashesByVersion[v] is the texture hash computed with hash version v. Later packs win, as for colors: the search
++    // goes from the last pack to the first and stops at the first pack that defines a material for the hash, whichever
++    // pack provides the color. Returns nullptr when no pack has one.
++    const ResolvedMaterial *findMaterial(const std::vector<ResolvedMaterialMap> &fileSystemMaterials,
++        const std::vector<uint32_t> &fileSystemHashVersions, const uint64_t *hashesByVersion, uint32_t hashVersionCount);
++
++    // Counters of the material database, for the TK64_DIAG_MATERIALS report. Thread-safe.
++    struct MaterialDatabaseStats {
++        uint32_t packs = 0;           // Packs that declared at least one material.
++        uint32_t declared = 0;        // Entries with a usable material object.
++        uint32_t resolved = 0;        // Materials whose maps were all found.
++        uint32_t missingMaps = 0;     // Materials dropped because a map file is missing from the pack.
++        uint32_t invalid = 0;         // Material objects that could not be parsed.
++        uint32_t versionSkipped = 0;  // Materials of packs with an unsupported materialVersion.
++        uint32_t matchedHashes = 0;   // Distinct replaced texture hashes that found a material at run time.
++        uint32_t boundMaps = 0;       // Map textures bound to a color (counts each change of the bound texture).
++    };
++
++    void materialStatsReset();
++    void materialStatsAddPack(uint32_t declared, uint32_t resolved, uint32_t missingMaps, uint32_t invalid, uint32_t versionSkipped);
++    void materialStatsAddInvalid();
++    bool materialStatsAddMatched(uint64_t textureHash); // True the first time a hash is seen since the last reset.
++    void materialStatsAddBoundMap();
++    MaterialDatabaseStats materialStats();
++
++    // Path of the TK64_DIAG_MATERIALS report, empty when the diagnostic is off (default). Read once.
++    const std::string &materialDiagnosticPath();
++
++    // Appends a line to the TK64_DIAG_MATERIALS report. Does nothing when the diagnostic is off.
++    void materialDiagnosticLine(const std::string &line);
++
++    // Appends the counters to the TK64_DIAG_MATERIALS report. Does nothing when the diagnostic is off.
++    void materialDiagnosticWriteStats(const char *event);
++};
+diff --git a/src/tools/texture_packer/CMakeLists.txt b/src/tools/texture_packer/CMakeLists.txt
+index 42cd7b6..07ec242 100644
+--- a/src/tools/texture_packer/CMakeLists.txt
++++ b/src/tools/texture_packer/CMakeLists.txt
+@@ -2,9 +2,9 @@ cmake_minimum_required(VERSION 3.20)
+ project(texture_packer)
+ set(CMAKE_CXX_STANDARD 17)
+ 
+-add_executable(texture_packer "texture_packer.cpp" "../../contrib/miniz/miniz.c")
++add_executable(texture_packer "texture_packer.cpp" "../../contrib/miniz/miniz.c" "../../tk64/tk64_material.cpp")
+ 
+-target_include_directories(texture_packer PRIVATE "../../contrib")
++target_include_directories(texture_packer PRIVATE "../../contrib" "../..")
+ target_link_libraries(texture_packer PRIVATE libzstd_static)
+ 
+ if (${WIN32})
+diff --git a/src/tools/texture_packer/texture_packer.cpp b/src/tools/texture_packer/texture_packer.cpp
+index 1f5ccaf..4123880 100644
+--- a/src/tools/texture_packer/texture_packer.cpp
++++ b/src/tools/texture_packer/texture_packer.cpp
+@@ -350,6 +350,39 @@ int main(int argc, char *argv[]) {
+         }
+     }
+ 
++    // TK64: material maps (docs/specs/materials.md) always stream, so they are packed and get low mips like streamed
++    // colors. A material with a missing map or an unreadable material object stops the tool.
++    {
++        tk64::ResolvedMaterialMap materialMap;
++        RT64::ReplacementDatabase::MaterialResolveResult materialResult;
++        database.resolveMaterials(fileSystem.get(), 0, materialMap, materialResult);
++        if ((materialResult.missingMaps > 0) || (materialResult.invalid > 0) || (materialResult.versionSkipped > 0)) {
++            fprintf(stderr, "Material errors in the database:\n");
++            for (const std::string &problem : materialResult.problems) {
++                fprintf(stderr, "  %s\n", problem.c_str());
++            }
++
++            return 1;
++        }
++
++        for (const auto &it : materialMap) {
++            for (const std::string &mapPath : { it.second.normalPath, it.second.ormPath }) {
++                if (mapPath.empty()) {
++                    continue;
++                }
++
++                const bool isDDS = RT64::ReplacementDatabase::endsWith(RT64::ReplacementDatabase::toLower(mapPath), ".dds");
++                if ((mode != Mode::CreateLowMipCache) || isDDS) {
++                    resolvedPathSet.insert(mapPath);
++                }
++            }
++        }
++
++        if (materialResult.resolved > 0) {
++            fprintf(stdout, "Materials: %u resolved.\n", materialResult.resolved);
++        }
++    }
++
+     if (!hashesMissing.empty()) {
+         fprintf(stderr, "The following files are specified in the database but are missing from the directory.\n\n");
+ 

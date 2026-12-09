@@ -3,7 +3,7 @@ title: "TooieRecomp Spec — Modding, Extensions and Asset Customization"
 description: "Specification for the recomp extension API, extended object data structures, texture pack container formats (.rtz), and mod callback hooks."
 status: current
 area: "specs/Tooie"
-updated: 2026-10-31
+updated: 2026-12-09
 tags: [specs, tooierecomp, modding, extensions, rtz, textures, api]
 ---
 
@@ -83,7 +83,16 @@ struct ExtensionContext {
 ### 3.3 Texture Pack Container Format (`.rtz`)
 - **Container**: ZIP archive formatted with `.rtz` extension.
 - **Manifest**: Contains `rt64.json` mapping texture hashes to image paths, with per-texture operation (`stream`,
-  `preload`, `stall`) and shift. `CORRECTED` (2026-11-10): RT64 has no material (PBR) definitions in `rt64.json`.
+  `preload`, `stall`) and shift. `CORRECTED` (2026-11-10): upstream RT64 has no material (PBR) definitions in `rt64.json`.
+- **TK64 extensions** (vendored in `lib/rt64` since 2026-12-09, patches `rt64-tk64-materials` from TK64 `5e553b8` and
+  `rt64-tk64-texture-margins` from TK64 `e4794dc`; contracts: TK64 `docs/specs/materials.md` and
+  `docs/specs/texture-margins.md`). Upstream RT64 ignores both keys, so such packs still load there as color packs.
+  - `material` (with `configuration.materialVersion` = 1): `normal` and/or `orm` map paths, plus `normalSpace`,
+    `normalY` and `depth` (parallax height scale, height in the ORM alpha). Drawn only when Graphics > Materials is On or
+    Relief View, and only on Direct3D 12 or Vulkan (REQ-CFG-06).
+  - `margin`: `[left, top, right, bottom]` in native texels (integers 0..255). The image covers the tile plus the
+    margins, so geometry that samples past a clamped edge shows drawn content instead of the repeated last texel. Give
+    an axis a margin only when every draw of that hash clamps on it. Always on: no option.
 - **For texture streaming** (Graphics > Texture Streaming, REQ-GFX-13): ship DDS (BC7) with a complete mip chain and the
   `stream` operation; generate the low mip cache with RT64's `texture_packer`. PNG files and files without mips always
   load whole.

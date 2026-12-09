@@ -24,10 +24,16 @@ namespace RT64 {
             OutputBuffers *outputBuffers = nullptr;
             float curFrameWeight = 1.0f;
             float prevFrameWeight = 0.0f;
+
+            // TK64: only world positions, for the material shaders (MaterialWorldCS). Needs only the world transforms,
+            // which are uploaded for every frame, interpolated or not.
+            bool positionsOnly = false;
         };
 
         WorldCB worldCB;
+        bool positionsOnly = false;
         std::unique_ptr<RSPWorldDescriptorSet> descriptorSet;
+        std::unique_ptr<MaterialWorldDescriptorSet> materialDescriptorSet;
 
         VertexProcessor(RenderDevice *device);
         ~VertexProcessor();

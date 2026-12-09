@@ -4,6 +4,10 @@
 
 #include "rt64_framebuffer_renderer.h"
 
+#include <cstring>
+
+#include "tk64/tk64_material.h"
+
 #include "../include/rt64_extended_gbi.h"
 
 #include "common/rt64_elapsed_timer.h"
@@ -231,6 +235,18 @@ namespace RT64 {
         textureCacheSize = static_cast<uint32_t>(textureCacheTextures.size());
         textureCacheGlobalVersion = textureCache->textureMap.globalVersion;
         textureCacheReplacementMapEnabled = textureCache->textureMap.replacementMapEnabled;
+
+        // TK64: the maps are only read while the material ubershader relights with them.
+        materialMapTextureIndices.clear();
+        if (tk64::materialRasterMode() >= tk64::MaterialRasterLit) {
+            textureCacheMaterialMaps = textureCache->textureMap.textureMaterialMaps;
+            textureCacheMaterialShading = textureCache->textureMap.textureMaterialShading;
+        }
+        else {
+            textureCacheMaterialMaps.clear();
+            textureCacheMaterialShading.clear();
+        }
+
         dynamicTextureViewVector.clear();
         dynamicTextureBarrierVector.clear();
     }
@@ -252,6 +268,15 @@ namespace RT64 {
                 tileTextureIndices[firstTileIndex + i] = UINT32_MAX;
                 dstGPUTiles[i].textureIndex = callTile.drawSlot;
             }
+
+            // TK64: no material map unless one is found below (docs/specs/materials.md).
+            dstGPUTiles[i].padding0 = 0;
+            dstGPUTiles[i].padding1 = 0;
+            dstGPUTiles[i].padding2 = 0;
+            dstGPUTiles[i].flags.hasMargin = 0;
+            dstGPUTiles[i].flags.reserved = 0;
+            dstGPUTiles[i].flags.marginLeft = 0;
+            dstGPUTiles[i].flags.marginTop = 0;
 
             if (!callTile.valid) {
                 continue;
@@ -285,7 +310,8 @@ namespace RT64 {
                 bool textureReplaced = false;
                 bool hasMipmaps = false;
                 bool shiftedByHalf = false;
-                textureCache->useTexture(callTile.tmemHashOrID, submissionFrame, textureIndex, gpuTile.tcScale, gpuTile.textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf);
+                std::array<uint8_t, 4> margin = {};
+                textureCache->useTexture(callTile.tmemHashOrID, submissionFrame, textureIndex, gpuTile.tcScale, gpuTile.textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf, &margin);
 
                 // Describe the GPU tile for a regular texture.
                 gpuTile.ulScale.x = gpuTile.tcScale.x;
@@ -300,6 +326,35 @@ namespace RT64 {
                 gpuTile.flags.rawTMEM = !textureReplaced && callTile.rawTMEM;
                 gpuTile.flags.hasMipmaps = hasMipmaps;
                 gpuTile.flags.shiftedByHalf = shiftedByHalf;
+                gpuTile.flags.hasMargin = textureReplaced && (margin != std::array<uint8_t, 4>{});
+                gpuTile.flags.reserved = 0;
+                gpuTile.flags.marginLeft = gpuTile.flags.hasMargin ? margin[0] : 0;
+                gpuTile.flags.marginTop = gpuTile.flags.hasMargin ? margin[1] : 0;
+
+                // TK64: normal map of the replacement for the material ubershader: descriptor index + 1 in the low bits,
+                // green down in bit 31, strength (the material's, times the host's scale) as float bits.
+                if (textureReplaced && textureCacheReplacementMapEnabled && !textureSlotsEnabled && (textureIndex < textureCacheMaterialMaps.size())) {
+                    const Texture *normalMap = textureCacheMaterialMaps[textureIndex][tk64::MaterialMapNormal];
+                    if ((normalMap != nullptr) && (normalMap->texture != nullptr)) {
+                        const tk64::MaterialShading &shading = textureCacheMaterialShading[textureIndex];
+                        const float strengthScale = tk64::materialStrengthScale();
+                        gpuTile.padding0 = (getMaterialMapTextureIndex(normalMap) + 1) | (shading.normalYDown ? 0x80000000U : 0U);
+                        const float strength = shading.strength * strengthScale;
+                        std::memcpy(&gpuTile.padding1, &strength, sizeof(float));
+
+                        // Parallax: ORM map (height in alpha) descriptor index + 1 in the low 16 bits, depth in the high
+                        // 16 bits as a fraction of MaterialParallaxDepthRange.
+                        const Texture *ormMap = textureCacheMaterialMaps[textureIndex][tk64::MaterialMapOrm];
+                        const float depth = std::min(shading.depth * strengthScale, tk64::MaterialParallaxDepthRange);
+                        if ((depth > 0.0f) && (ormMap != nullptr) && (ormMap->texture != nullptr)) {
+                            const uint32_t ormIndex = getMaterialMapTextureIndex(ormMap) + 1;
+                            const uint32_t depthBits = uint32_t(std::lround(depth / tk64::MaterialParallaxDepthRange * 65535.0f));
+                            if ((ormIndex <= 0xFFFFU) && (depthBits > 0)) {
+                                gpuTile.padding2 = ormIndex | (depthBits << 16);
+                            }
+                        }
+                    }
+                }
 
                 // TK64: level of detail in texels of the replacement at the output resolution (tk64_texture_lod.h).
                 if (recordTextureLod && textureReplaced) {
@@ -356,6 +411,21 @@ namespace RT64 {
         return dstIndex;
     }
     
+    uint32_t FramebufferRenderer::getMaterialMapTextureIndex(const Texture *map) {
+        assert(map != nullptr);
+        assert(map->texture != nullptr);
+
+        const auto it = materialMapTextureIndices.find(map);
+        if (it != materialMapTextureIndices.end()) {
+            return it->second;
+        }
+
+        uint32_t dstIndex = getDestinationIndex();
+        dynamicTextureViewVector.emplace_back(DynamicTextureView{ map->texture.get(), dstIndex, nullptr });
+        materialMapTextureIndices.emplace(map, dstIndex);
+        return dstIndex;
+    }
+
     void FramebufferRenderer::updateShaderDescriptorSet(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, const bool raytracingEnabled) {
         assert(worker != nullptr);
         assert(drawBuffers != nullptr);
@@ -620,7 +690,7 @@ namespace RT64 {
         bool previousVertexTestZ = false;
         const RenderPipeline *previousPipeline = nullptr;
         RenderRect previousScissor;
-        interop::RasterParams rasterParams;
+        interop::RasterParams rasterParams = {};
         RenderDescriptorSet *descRealFbSet = framebuffer.descRealFbSet->get();
         RenderDescriptorSet *descDummyFbSet = framebuffer.descDummyFbSet->get();
 
@@ -680,7 +750,7 @@ namespace RT64 {
                 if (typeDifferent || testZDifferent) {
                     switch (drawCall.type) {
                     case InstanceDrawCall::Type::IndexedTriangles:
-                        worker->commandList->setVertexBuffers(0, indexedVertexViews.data(), uint32_t(indexedVertexViews.size()), vertexInputSlots.data());
+                        worker->commandList->setVertexBuffers(0, indexedVertexViews.data(), indexedVertexViewCount, vertexInputSlots.data());
                         worker->commandList->setIndexBuffer(drawCall.triangles.vertexTestZ ? &testZIndexBufferView : &indexBufferView);
                         previousVertexTestZ = drawCall.triangles.vertexTestZ;
                         break;
@@ -740,6 +810,9 @@ namespace RT64 {
 #               endif
                 rasterParams.screenScale = triangles.screenScale;
                 rasterParams.screenOffset = triangles.screenOffset;
+#               ifndef TK64_MOBILE
+                rasterParams.materialMode = triangles.materialMode;
+#               endif
                 worker->commandList->setGraphicsPushConstants(0, &rasterParams);
 
                 drawCallTriangles(drawCall);
@@ -1516,6 +1589,10 @@ namespace RT64 {
 
         // Store ubershader and other effect pipelines.
         const RasterShaderUber *rasterShaderUber = p.rasterShaderCache->getGPUShaderUber();
+
+        // TK64: material ubershader for indexed triangles while a material mode is on (docs/specs/materials.md).
+        const uint32_t materialMode = tk64::materialRasterMode();
+        const RasterShaderUber *materialShaderUber = (materialMode != 0) ? p.rasterShaderCache->getGPUShaderUberMaterial() : nullptr;
         rendererPipelineLayout = rasterShaderUber->pipelineLayout.get();
         postBlendDitherNoiseAddPipeline = rasterShaderUber->postBlendDitherNoiseAddPipeline.get();
         postBlendDitherNoiseSubPipeline = rasterShaderUber->postBlendDitherNoiseSubPipeline.get();
@@ -1551,6 +1628,17 @@ namespace RT64 {
         indexedVertexViews[0] = RenderVertexBufferView(RenderBufferReference(screenPosRes), PosStride * vertexCount);
         indexedVertexViews[1] = RenderVertexBufferView(RenderBufferReference(tcRes), TcStride * vertexCount);
         indexedVertexViews[2] = RenderVertexBufferView(RenderBufferReference(shadedColRes), ColStride * vertexCount);
+
+        // TK64: world positions as a fourth stream while the material ubershader draws.
+        indexedVertexViewCount = 3;
+        const RenderBuffer *materialEyeRes = outputBuffers.materialEyeBuffer.buffer.get();
+        if ((materialShaderUber != nullptr) && (worldPosRes != nullptr) && (materialEyeRes != nullptr)) {
+            vertexInputSlots[3] = RenderInputSlot(3, PosStride);
+            vertexInputSlots[4] = RenderInputSlot(4, PosStride);
+            indexedVertexViews[3] = RenderVertexBufferView(RenderBufferReference(worldPosRes), PosStride * vertexCount);
+            indexedVertexViews[4] = RenderVertexBufferView(RenderBufferReference(materialEyeRes), PosStride * vertexCount);
+            indexedVertexViewCount = 5;
+        }
         indexBufferView = RenderIndexBufferView(RenderBufferReference(indexRes), IndexStride * indexCount, RenderFormat::R32_UINT);
         rawVertexViews[0] = RenderVertexBufferView(RenderBufferReference(triPosRes), PosStride * rawTriVertexCount);
         rawVertexViews[1] = RenderVertexBufferView(RenderBufferReference(triTcRes), TcStride * rawTriVertexCount);
@@ -1794,6 +1882,7 @@ namespace RT64 {
                         triangles.textureSlotSet = nullptr;
                         triangles.vertexTestZ = (vertexTestZCallIndex >= 0);
                         triangles.postBlendDitherNoise = false;
+                        triangles.materialMode = 0;
 
                         float invRatioScale = 1.0f / aspectRatioScale;
                         float horizontalMisalignment = 0.0f;
@@ -1846,6 +1935,16 @@ namespace RT64 {
                         case Projection::Type::None:
                         default:
                             break;
+                        }
+
+                        // TK64: only indexed triangles have world positions (MaterialWorldCS).
+                        if ((materialShaderUber != nullptr) && (instanceDrawCall.type == InstanceDrawCall::Type::IndexedTriangles)) {
+                            const bool copyMode = (call.shaderDesc.otherMode.cycleType() == G_CYC_COPY);
+                            triangles.pipeline = materialShaderUber->getPipeline(
+                                !copyMode && call.shaderDesc.otherMode.zCmp() && (call.shaderDesc.otherMode.zMode() != ZMODE_DEC),
+                                !copyMode && call.shaderDesc.otherMode.zUpd(),
+                                (call.shaderDesc.otherMode.cvgDst() == CVG_DST_WRAP) || (call.shaderDesc.otherMode.cvgDst() == CVG_DST_SAVE));
+                            triangles.materialMode = materialMode;
                         }
 
                         triangles.scissor = convertFixedRect(call.callDesc.scissorRect, p.resolutionScale, p.fbWidth, invRatioScale, extOriginPercentage, int32_t(horizontalMisalignment), call.callDesc.scissorLeftOrigin, call.callDesc.scissorRightOrigin);

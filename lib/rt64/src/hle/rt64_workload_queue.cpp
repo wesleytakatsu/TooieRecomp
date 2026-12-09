@@ -7,6 +7,8 @@
 #endif
 #include "rt64_workload_queue.h"
 
+#include "tk64/tk64_material.h"
+
 #include "common/rt64_thread.h"
 
 #include "rt64_present_queue.h"
@@ -390,7 +392,9 @@ namespace RT64 {
                 rspProcessor->process(rspParams);
             }
 
-            const bool processWorldVertices = prevFrame.matched;
+            // TK64: the material shaders need world positions in every frame, interpolated or not.
+            const bool materialWorldVertices = (ext.rasterShaderCache->getGPUShaderUberMaterial() != nullptr) && (tk64::materialRasterMode() != tk64::MaterialRasterOff);
+            const bool processWorldVertices = prevFrame.matched || materialWorldVertices;
             if (processWorldVertices) {
                 workload.resetWorldOutputBuffers();
 
@@ -401,6 +405,7 @@ namespace RT64 {
                 vertexParams.outputBuffers = &workload.outputBuffers;
                 vertexParams.curFrameWeight = curFrameWeight;
                 vertexParams.prevFrameWeight = prevFrameWeight;
+                vertexParams.positionsOnly = materialWorldVertices;
                 vertexProcessor->process(vertexParams);
             }
 

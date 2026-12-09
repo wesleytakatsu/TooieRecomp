@@ -434,6 +434,7 @@ set (SOURCES
     "${PROJECT_SOURCE_DIR}/src/tk64/tk64_profile.cpp"
     "${PROJECT_SOURCE_DIR}/src/tk64/tk64_texture_lod.cpp"
     "${PROJECT_SOURCE_DIR}/src/tk64/tk64_texture_residency.cpp"
+    "${PROJECT_SOURCE_DIR}/src/tk64/tk64_material.cpp"
 
     "${PROJECT_SOURCE_DIR}/src/contrib/imgui/imgui.cpp"
     "${PROJECT_SOURCE_DIR}/src/contrib/imgui/imgui_demo.cpp"
@@ -586,6 +587,10 @@ build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/
 build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlatSlots.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D TEXTURE_SLOTS")
 build_pixel_shader_spec_constants(rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSSpecConstantFlatSlotsMS.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR" "-D TEXTURE_SLOTS" "-D MULTISAMPLING")
 build_vertex_shader( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSDynamic.hlsl" "-D DYNAMIC_RENDER_PARAMS")
+# TK64: material ubershader (docs/specs/materials.md), D3D12 and Vulkan only.
+build_vertex_shader( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSDynamicMaterial.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D TK64_MATERIALS")
+build_pixel_shader(  rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSDynamicMaterial.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D TK64_MATERIALS")
+build_pixel_shader(  rt64 "src/shaders/RasterPS.hlsl" "src/shaders/RasterPSDynamicMaterialMS.hlsl" "-D DYNAMIC_RENDER_PARAMS" "-D TK64_MATERIALS" "-D MULTISAMPLING")
 build_vertex_shader_spec_constants( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSSpecConstant.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS")
 build_vertex_shader_spec_constants( rt64 "src/shaders/RasterVS.hlsl" "src/shaders/RasterVSSpecConstantFlat.hlsl" "-D SPEC_CONSTANT_RENDER_PARAMS" "-D VERTEX_FLAT_COLOR")
 build_compute_shader(rt64 "src/shaders/FbChangesClearCS.hlsl")
@@ -611,6 +616,7 @@ build_pixel_shader(  rt64 "src/shaders/PostBlendDitherNoisePS.hlsl" "src/shaders
 build_compute_shader(rt64 "src/shaders/RSPModifyCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPProcessCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPWorldCS.hlsl")
+build_compute_shader(rt64 "src/shaders/MaterialWorldCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPSmoothNormalCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl")
 build_compute_shader(rt64 "src/shaders/RSPVertexTestZCS.hlsl" "src/shaders/RSPVertexTestZCSMS.hlsl" "-D MULTISAMPLING")

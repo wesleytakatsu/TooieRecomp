@@ -61,7 +61,13 @@ namespace RT64 {
         const uint64_t rt64 = stringToHash(texture.hashes.rt64);
         auto it = tmemHashToReplaceMap.find(rt64);
         if (it != tmemHashToReplaceMap.end()) {
+            // TK64: a new color for the hash keeps the material of the entry.
+            tk64::ReplacementMaterial material = textures[it->second].material;
             textures[it->second] = texture;
+            if (texture.material.isEmpty()) {
+                textures[it->second].material = material;
+            }
+
             return it->second;
         }
         else {
@@ -146,8 +152,24 @@ namespace RT64 {
     }
     
     void ReplacementDatabase::resolvePaths(const FileSystem *fileSystem, uint32_t fileSystemIndex, std::unordered_map<uint64_t, ReplacementResolvedPath> &resolvedPathMap, bool onlyDDS, std::vector<uint64_t> *hashesMissing, std::unordered_set<std::string> *pathsToPreload) {
+        // TK64: material map files are never colors, even if their name starts with a hash.
+        std::unordered_set<std::string> materialPaths;
+        for (const ReplacementTexture &texture : textures) {
+            if (!texture.material.normal.empty()) {
+                materialPaths.insert(toLower(FileSystem::toForwardSlashes(texture.material.normal)));
+            }
+
+            if (!texture.material.orm.empty()) {
+                materialPaths.insert(toLower(FileSystem::toForwardSlashes(texture.material.orm)));
+            }
+        }
+
         std::unordered_map<std::string, std::string> autoPathMap;
         for (const std::string &relativePath : *fileSystem) {
+            if (!materialPaths.empty() && (materialPaths.find(toLower(FileSystem::toForwardSlashes(relativePath))) != materialPaths.end())) {
+                continue;
+            }
+
             const std::filesystem::path relativePathFs = std::filesystem::u8path(relativePath);
             std::string fileExtension = toLower(relativePathFs.extension().u8string());
             if (!isExtensionKnown(fileExtension)) {
@@ -172,7 +194,7 @@ namespace RT64 {
             }
         }
 
-        auto addResolvedPath = [&](uint64_t hash, const std::string &relativePath, ReplacementOperation operation, ReplacementShift shift) {
+        auto addResolvedPath = [&](uint64_t hash, const std::string &relativePath, ReplacementOperation operation, ReplacementShift shift, const std::array<uint8_t, 4> &margin) {
             // Do not modify the entry if it's already in the map.
             if (resolvedPathMap.find(hash) != resolvedPathMap.end()) {
                 return;
@@ -186,6 +208,7 @@ namespace RT64 {
             resolvedPath.originalShift = shift;
             resolvedPath.resolvedOperation = resolveOperation(relativePath, operation);
             resolvedPath.resolvedShift = resolveShift(relativePath, shift);
+            resolvedPath.margin = margin;
 
             if ((resolvedPath.resolvedOperation == ReplacementOperation::Preload) && (pathsToPreload != nullptr)) {
                 pathsToPreload->insert(relativePath);
@@ -208,7 +231,7 @@ namespace RT64 {
                     if (!canonicalPath.empty() && fileSystem->exists(canonicalPath)) {
                         if (!onlyDDS || (i == 0)) {
                             std::string relativePathFinal = FileSystem::toForwardSlashes(canonicalPath);
-                            addResolvedPath(hashRT64, relativePathFinal, texture.operation, texture.shift);
+                            addResolvedPath(hashRT64, relativePathFinal, texture.operation, texture.shift, texture.margin);
                         }
 
                         fileExists = true;
@@ -219,6 +242,9 @@ namespace RT64 {
                 if (!fileExists && (hashesMissing != nullptr)) {
                     hashesMissing->emplace_back(hashRT64);
                 }
+            }
+            else if (texture.isMaterialOnly()) {
+                // TK64: material-only entries keep the color of whichever pack replaces it.
             }
             else {
                 // Assign the correct hash as the search string.
@@ -234,7 +260,7 @@ namespace RT64 {
                 auto it = autoPathMap.find(searchString);
                 if (it != autoPathMap.end()) {
                     uint64_t hashRT64 = ReplacementDatabase::stringToHash(texture.hashes.rt64);
-                    addResolvedPath(hashRT64, it->second, texture.operation, texture.shift);
+                    addResolvedPath(hashRT64, it->second, texture.operation, texture.shift, texture.margin);
                 }
             }
 
@@ -251,6 +277,77 @@ namespace RT64 {
     void ReplacementDatabase::resolveShifts(std::unordered_map<uint64_t, ReplacementResolvedPath> &resolvedPathMap) {
         for (auto &it : resolvedPathMap) {
             it.second.resolvedShift = resolveShift(it.second.relativePath, it.second.originalShift);
+        }
+    }
+
+    void ReplacementDatabase::resolveMaterials(const FileSystem *fileSystem, uint32_t fileSystemIndex, tk64::ResolvedMaterialMap &resolvedMaterialMap, MaterialResolveResult &result) const {
+        auto findMap = [&](const std::string &path, std::string &canonicalPathOut) {
+            const std::string relativePath = FileSystem::toForwardSlashes(path);
+            std::string canonicalPath = fileSystem->makeCanonical(relativePath);
+            if (!canonicalPath.empty() && fileSystem->exists(canonicalPath)) {
+                canonicalPathOut = FileSystem::toForwardSlashes(canonicalPath);
+                return true;
+            }
+
+            // Same as colors: the extension may be any known one.
+            const std::string relativePathBase = removeKnownExtension(relativePath);
+            for (uint32_t i = 0; i < std::size(ReplacementKnownExtensions); i++) {
+                canonicalPath = fileSystem->makeCanonical(relativePathBase + ReplacementKnownExtensions[i]);
+                if (!canonicalPath.empty() && fileSystem->exists(canonicalPath)) {
+                    canonicalPathOut = FileSystem::toForwardSlashes(canonicalPath);
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        const bool versionSupported = (config.materialVersion >= 1) && (config.materialVersion <= tk64::MaterialVersionSupported);
+        for (const ReplacementTexture &texture : textures) {
+            if (!texture.materialError.empty()) {
+                result.invalid++;
+                result.problems.emplace_back("invalid " + texture.hashes.rt64 + ": " + texture.materialError);
+                continue;
+            }
+
+            if (texture.material.isEmpty() || texture.hashes.rt64.empty()) {
+                continue;
+            }
+
+            if (!versionSupported) {
+                result.versionSkipped++;
+                continue;
+            }
+
+            result.declared++;
+
+            tk64::ResolvedMaterial resolved;
+            resolved.fileSystemIndex = fileSystemIndex;
+            resolved.textureHash = stringToHash(texture.hashes.rt64);
+            resolved.material = texture.material;
+            bool found = true;
+            if (!texture.material.normal.empty() && !findMap(texture.material.normal, resolved.normalPath)) {
+                result.problems.emplace_back("missing " + texture.hashes.rt64 + ": " + texture.material.normal);
+                found = false;
+            }
+
+            if (!texture.material.orm.empty() && !findMap(texture.material.orm, resolved.ormPath)) {
+                result.problems.emplace_back("missing " + texture.hashes.rt64 + ": " + texture.material.orm);
+                found = false;
+            }
+
+            if (!found) {
+                result.missingMaps++;
+                continue;
+            }
+
+            // The last entry of a database for the same hash wins, as for colors (addReplacement).
+            resolvedMaterialMap[resolved.textureHash] = std::move(resolved);
+            result.resolved++;
+        }
+
+        if (!versionSupported && (result.versionSkipped > 0)) {
+            result.problems.emplace_back("materialVersion " + std::to_string(config.materialVersion) + " is not supported; materials skipped");
         }
     }
 
@@ -314,6 +411,10 @@ namespace RT64 {
         j["defaultOperation"] = config.defaultOperation;
         j["defaultShift"] = config.defaultShift;
         j["hashVersion"] = config.hashVersion;
+
+        if (config.materialVersion != 0) {
+            j["materialVersion"] = config.materialVersion;
+        }
     }
 
     void from_json(const json &j, ReplacementConfiguration &config) {
@@ -326,6 +427,10 @@ namespace RT64 {
         config.defaultOperation = j.value("defaultOperation", defaultConfig.defaultOperation);
         config.defaultShift = j.value("defaultShift", defaultShift);
         config.hashVersion = j.value("hashVersion", 1);
+
+        // TK64: a malformed version declares no materials instead of failing the whole pack.
+        auto materialVersion = j.find("materialVersion");
+        config.materialVersion = ((materialVersion != j.end()) && materialVersion->is_number_unsigned()) ? materialVersion->get<uint32_t>() : 0;
     }
 
     void to_json(json &j, const ReplacementHashes &hashes) {
@@ -355,6 +460,14 @@ namespace RT64 {
         if (texture.shift != defaultTexture.shift) {
             j["shift"] = texture.shift;
         }
+
+        if (!texture.material.isEmpty()) {
+            tk64::writeMaterial(j["material"], texture.material);
+        }
+
+        if (texture.margin != defaultTexture.margin) {
+            j["margin"] = { texture.margin[0], texture.margin[1], texture.margin[2], texture.margin[3] };
+        }
     }
 
     void from_json(const json &j, ReplacementTexture &texture) {
@@ -363,6 +476,35 @@ namespace RT64 {
         texture.hashes = j.value("hashes", defaultTexture.hashes);
         texture.operation = j.value("operation", defaultTexture.operation);
         texture.shift = j.value("shift", defaultTexture.shift);
+
+        // TK64: a bad material object never fails the pack; the entry keeps its color.
+        texture.material = tk64::ReplacementMaterial();
+        texture.materialError.clear();
+        auto material = j.find("material");
+        if ((material != j.end()) && !material->is_null()) {
+            tk64::parseMaterial(*material, texture.material, &texture.materialError);
+        }
+
+        // TK64: "margin": [left, top, right, bottom], native texels 0-255. Anything else leaves no margin.
+        texture.margin = {};
+        auto margin = j.find("margin");
+        if ((margin != j.end()) && margin->is_array() && (margin->size() == 4)) {
+            std::array<uint8_t, 4> parsed = {};
+            bool valid = true;
+            for (size_t i = 0; i < 4; i++) {
+                const json &value = (*margin)[i];
+                if (!value.is_number_integer() || (value.get<int64_t>() < 0) || (value.get<int64_t>() > 255)) {
+                    valid = false;
+                    break;
+                }
+
+                parsed[i] = uint8_t(value.get<int64_t>());
+            }
+
+            if (valid) {
+                texture.margin = parsed;
+            }
+        }
     }
 
     void to_json(json &j, const ReplacementOperationFilter &operationFilter) {

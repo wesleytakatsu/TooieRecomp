@@ -22,6 +22,7 @@
 
 #include "tk64/tk64_texture_lod.h"
 #include "tk64/tk64_texture_residency.h"
+#include "tk64/tk64_material.h"
 
 #include <chrono>
 
@@ -64,6 +65,7 @@ namespace RT64 {
         replacementDirectories.clear();
         resolvedHashVersions.clear();
         fileSystemStreamResolvedPaths.clear();
+        fileSystemResolvedMaterials.clear();
 
         usedTexturePoolSize = 0;
         cachedTexturePoolSize = 0;
@@ -108,7 +110,8 @@ namespace RT64 {
             auto pathIt = resolvedPaths.find(rt64);
 
             // Only consider for removal if the entry has no assigned path.
-            if (texture.path.empty()) {
+            // TK64: material-only entries are kept; they never have a path.
+            if (texture.path.empty() && texture.material.isEmpty()) {
                 if (pathIt == resolvedPaths.end()) {
                     continue;
                 }
@@ -235,8 +238,13 @@ namespace RT64 {
                 textureReplacements[i] = nullptr;
                 textureReplacementShiftedByHalf[i] = false;
                 textureReplacementReferenceCounted[i] = false;
+                textureMargins[i] = {};
                 versions[i]++;
             }
+
+            // TK64: the replacement map is cleared right after, so references are not returned.
+            textureMaterialMaps[i].fill(nullptr);
+            textureMaterialMapsReferenceCounted[i].fill(false);
         }
 
         globalVersion++;
@@ -259,7 +267,13 @@ namespace RT64 {
             cachedTextureReplacementDimensions.emplace_back();
             textureReplacementShiftedByHalf.emplace_back(false);
             textureReplacementReferenceCounted.emplace_back(false);
+            textureMaterialMaps.emplace_back();
+            textureMaterialMaps.back().fill(nullptr);
+            textureMaterialMapsReferenceCounted.emplace_back();
+            textureMaterialMapsReferenceCounted.back().fill(false);
+            textureMaterialShading.emplace_back();
             textureScales.push_back(IdentityScale);
+            textureMargins.emplace_back();
             hashes.push_back(0);
             versions.push_back(0);
             creationFrames.push_back(0);
@@ -272,7 +286,11 @@ namespace RT64 {
         textureReplacements[textureIndex] = nullptr;
         textureReplacementShiftedByHalf[textureIndex] = false;
         textureReplacementReferenceCounted[textureIndex] = false;
+        textureMaterialMaps[textureIndex].fill(nullptr);
+        textureMaterialMapsReferenceCounted[textureIndex].fill(false);
+        textureMaterialShading[textureIndex] = tk64::MaterialShading();
         textureScales[textureIndex] = IdentityScale;
+        textureMargins[textureIndex] = {};
         hashes[textureIndex] = hash;
         versions[textureIndex]++;
         creationFrames[textureIndex] = creationFrame;
@@ -282,7 +300,14 @@ namespace RT64 {
         listIterators[textureIndex] = accessList.begin();
     }
 
-    void TextureMap::replace(uint64_t hash, Texture *texture, bool shiftedByHalf, bool referenceCounted) {
+    // TK64: replacement texels per native texel. The image covers the native size plus the margins (texture-margins.md).
+    static interop::float2 replacementScale(const Texture *texture, const Texture *replacedTexture, const std::array<uint8_t, 4> &margin) {
+        const float nativeWidth = float(replacedTexture->width) + float(margin[0]) + float(margin[2]);
+        const float nativeHeight = float(replacedTexture->height) + float(margin[1]) + float(margin[3]);
+        return { float(texture->width) / nativeWidth, float(texture->height) / nativeHeight };
+    }
+
+    void TextureMap::replace(uint64_t hash, Texture *texture, bool shiftedByHalf, bool referenceCounted, const std::array<uint8_t, 4> &margin) {
         const auto it = hashMap.find(hash);
         if (it == hashMap.end()) {
             return;
@@ -293,6 +318,13 @@ namespace RT64 {
         if (texture == textureReplacements[it->second]) {
             // The exception is that the shifting mode can be changed in real-time by the user while editing, so we update it regardless.
             textureReplacementShiftedByHalf[it->second] = shiftedByHalf;
+            if (textureMargins[it->second] != margin) {
+                textureMargins[it->second] = margin;
+                textureScales[it->second] = replacementScale(texture, textures[it->second], margin);
+                versions[it->second]++;
+                globalVersion++;
+            }
+
             return;
         }
 
@@ -305,7 +337,8 @@ namespace RT64 {
         textureReplacements[it->second] = texture;
         textureReplacementShiftedByHalf[it->second] = shiftedByHalf;
         textureReplacementReferenceCounted[it->second] = referenceCounted;
-        textureScales[it->second] = { float(texture->width) / float(replacedTexture->width), float(texture->height) / float(replacedTexture->height) };
+        textureMargins[it->second] = margin;
+        textureScales[it->second] = replacementScale(texture, replacedTexture, margin);
         cachedTextureReplacementDimensions[it->second] = interop::float3(float(texture->width), float(texture->height), float(texture->mipmaps));
         versions[it->second]++;
         globalVersion++;
@@ -329,19 +362,75 @@ namespace RT64 {
             textureReplacements[i] = newTexture;
             const Texture *replacedTexture = textures[i];
             if (replacedTexture != nullptr) {
-                textureScales[i] = { float(newTexture->width) / float(replacedTexture->width), float(newTexture->height) / float(replacedTexture->height) };
+                textureScales[i] = replacementScale(newTexture, replacedTexture, textureMargins[i]);
             }
 
             cachedTextureReplacementDimensions[i] = interop::float3(float(newTexture->width), float(newTexture->height), float(newTexture->mipmaps));
             versions[i]++;
         }
 
+        // TK64: material maps are swapped the same way.
+        for (size_t i = 0; i < textureMaterialMaps.size(); i++) {
+            for (Texture *&map : textureMaterialMaps[i]) {
+                if (map == oldTexture) {
+                    map = newTexture;
+                    versions[i]++;
+                }
+            }
+        }
+
         globalVersion++;
         return true;
     }
 
-    bool TextureMap::use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf) {
+    bool TextureMap::setMaterialMap(uint64_t hash, uint32_t slot, Texture *texture, bool referenceCounted, const tk64::MaterialShading &shading) {
+        const auto it = hashMap.find(hash);
+        if ((it == hashMap.end()) || (slot >= tk64::MaterialMapCount)) {
+            return false;
+        }
+
+        if (texture != nullptr) {
+            textureMaterialShading[it->second] = shading;
+        }
+
+        Texture *&bound = textureMaterialMaps[it->second][slot];
+        if (bound == texture) {
+            return false;
+        }
+
+        if ((bound != nullptr) && textureMaterialMapsReferenceCounted[it->second][slot]) {
+            replacementMap.decrementReference(bound);
+        }
+
+        bound = texture;
+        textureMaterialMapsReferenceCounted[it->second][slot] = (texture != nullptr) && referenceCounted;
+        if ((texture != nullptr) && referenceCounted) {
+            replacementMap.incrementReference(texture);
+        }
+
+        versions[it->second]++;
+        globalVersion++;
+        return true;
+    }
+
+    void TextureMap::unbindMaterialMaps(uint32_t textureIndex) {
+        for (uint32_t slot = 0; slot < tk64::MaterialMapCount; slot++) {
+            Texture *&bound = textureMaterialMaps[textureIndex][slot];
+            if ((bound != nullptr) && textureMaterialMapsReferenceCounted[textureIndex][slot]) {
+                replacementMap.decrementReference(bound);
+            }
+
+            bound = nullptr;
+            textureMaterialMapsReferenceCounted[textureIndex][slot] = false;
+        }
+    }
+
+    bool TextureMap::use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf, std::array<uint8_t, 4> *margin) {
         textureScale = IdentityScale;
+        if (margin != nullptr) {
+            *margin = {};
+        }
+
         hasMipmaps = false;
         shiftedByHalf = false;
 
@@ -360,6 +449,9 @@ namespace RT64 {
             textureDimensions = cachedTextureReplacementDimensions[textureIndex];
             hasMipmaps = (textureReplacements[textureIndex]->mipmaps > 1);
             shiftedByHalf = textureReplacementShiftedByHalf[textureIndex];
+            if (margin != nullptr) {
+                *margin = textureMargins[textureIndex];
+            }
         }
         else {
             textureDimensions = cachedTextureDimensions[textureIndex];
@@ -414,6 +506,9 @@ namespace RT64 {
                 textureReplacements[textureIndex] = nullptr;
                 textureReplacementShiftedByHalf[textureIndex] = false;
                 textureReplacementReferenceCounted[textureIndex] = false;
+
+                // TK64: release the material maps of the entry too.
+                unbindMaterialMaps(textureIndex);
             }
             // Stop iterating if we reach an entry that has been used in the present.
             else if (age == 0) {
@@ -1121,6 +1216,7 @@ namespace RT64 {
         std::vector<StreamResult> streamResultQueueCopy;
         std::vector<TextureMapAddition> textureMapAdditions;
         std::vector<ReplacementMapAddition> replacementMapAdditions;
+        std::vector<MaterialMapAddition> materialMapAdditions;
         std::vector<ResidencySwap> residencySwaps;
         std::vector<RenderTextureBarrier> beforeCopyBarriers;
         std::vector<RenderTextureBarrier> beforeDecodeBarriers;
@@ -1286,6 +1382,7 @@ namespace RT64 {
                 }
 
                 replacementMapAdditions.clear();
+                materialMapAdditions.clear();
                 for (const ReplacementResolvedPath &resolvedPath : resolvedPathQueueCopy) {
                     Texture *replacementTexture = textureMap.replacementMap.getFromRelativePath(resolvedPath.fileSystemIndex, resolvedPath.relativePath);
                     Texture *lowMipCacheTexture = nullptr;
@@ -1347,7 +1444,49 @@ namespace RT64 {
                     if (replacementTexture != nullptr) {
                         // We don't use reference counting on preloaded textures or low mip cache versions, as they're permanently allocated in memory.
                         bool referenceCounted = (resolvedPath.resolvedOperation != ReplacementOperation::Preload) && (replacementTexture != lowMipCacheTexture);
-                        replacementMapAdditions.emplace_back(ReplacementMapAddition{ resolvedPath.textureHash, replacementTexture, resolvedPath.resolvedShift, referenceCounted });
+                        replacementMapAdditions.emplace_back(ReplacementMapAddition{ resolvedPath.textureHash, replacementTexture, resolvedPath.resolvedShift, referenceCounted, resolvedPath.margin });
+                    }
+
+                    // TK64: material maps stream like colors, from the material's pack. Until a map is loaded, its low mip
+                    // cache version stands in if the pack has one; when it loads, this resolved path is checked again.
+                    for (uint32_t slot = 0; slot < tk64::MaterialMapCount; slot++) {
+                        const std::string &mapPath = resolvedPath.material.paths[slot];
+                        if (mapPath.empty()) {
+                            continue;
+                        }
+
+                        const uint32_t mapFileSystemIndex = resolvedPath.material.fileSystemIndex;
+                        if (mapFileSystemIndex >= textureMap.replacementMap.fileSystems.size()) {
+                            continue;
+                        }
+
+                        Texture *mapTexture = textureMap.replacementMap.getFromRelativePath(mapFileSystemIndex, mapPath);
+                        bool mapReferenceCounted = (mapTexture != nullptr);
+                        if (mapTexture == nullptr) {
+                            auto lowMipCacheIt = textureMap.replacementMap.lowMipCacheTextures.find(mapPath);
+                            if (lowMipCacheIt != textureMap.replacementMap.lowMipCacheTextures.end()) {
+                                mapTexture = lowMipCacheIt->second.texture;
+                                if (!lowMipCacheIt->second.transitioned) {
+                                    afterDecodeBarriers.emplace_back(mapTexture->texture.get(), RenderTextureLayout::SHADER_READ);
+                                    lowMipCacheIt->second.transitioned = true;
+                                }
+                            }
+
+                            auto &streamSet = textureMap.replacementMap.fileSystemStreamSets[mapFileSystemIndex];
+                            if (streamSet.find(mapPath) == streamSet.end()) {
+                                streamSet.insert(mapPath);
+                                streamDescStackMutex.lock();
+                                streamDescStack.push(StreamDescription(mapFileSystemIndex, mapPath, false));
+                                streamDescStackMutex.unlock();
+                                streamDescStackChanged.notify_all();
+                            }
+
+                            textureMap.replacementMap.fileSystemStreamResolvedPaths[mapFileSystemIndex].emplace(mapPath, resolvedPath);
+                        }
+
+                        if (mapTexture != nullptr) {
+                            materialMapAdditions.emplace_back(MaterialMapAddition{ resolvedPath.textureHash, slot, mapTexture, mapReferenceCounted, resolvedPath.material.shading });
+                        }
                     }
                 }
                 
@@ -1414,8 +1553,23 @@ namespace RT64 {
                     }
 
                     for (const ReplacementMapAddition &addition : replacementMapAdditions) {
-                        textureMap.replace(addition.hash, addition.texture, addition.shift == ReplacementShift::Half, addition.referenceCounted);
+                        textureMap.replace(addition.hash, addition.texture, addition.shift == ReplacementShift::Half, addition.referenceCounted, addition.margin);
                     }
+
+                    // TK64: material maps, after their colors.
+                    for (const MaterialMapAddition &addition : materialMapAdditions) {
+                        if (textureMap.setMaterialMap(addition.hash, addition.slot, addition.texture, addition.referenceCounted, addition.shading)) {
+                            tk64::materialStatsAddBoundMap();
+                            if (!tk64::materialDiagnosticPath().empty()) {
+                                tk64::materialDiagnosticLine("bound " + ReplacementDatabase::hashToString(addition.hash) +
+                                    ((addition.slot == tk64::MaterialMapNormal) ? " normal " : " orm ") + std::to_string(addition.texture->width) + "x" +
+                                    std::to_string(addition.texture->height) + " topMip=" + std::to_string(addition.texture->topMip) +
+                                    (addition.referenceCounted ? "" : " (low mip cache)"));
+                            }
+                        }
+                    }
+
+                    materialMapAdditions.clear();
 
                     // TK64: other top mips of loaded files, now readable by the GPU.
                     for (const ResidencySwap &swap : residencySwaps) {
@@ -1495,15 +1649,34 @@ namespace RT64 {
                 if (it != fsResolvedPaths.end()) {
                     // Stop searching for replacements as soon as we find one.
                     resolvedPaths.emplace_back(it->second);
+
+                    // TK64: the material of the hash may come from any pack.
+                    if (!textureMap.replacementMap.fileSystemResolvedMaterials.empty()) {
+                        const tk64::ResolvedMaterial *material = tk64::findMaterial(textureMap.replacementMap.fileSystemResolvedMaterials,
+                            textureMap.replacementMap.fileSystemHashVersions, hashes, uint32_t(std::size(hashes)));
+
+                        if ((material != nullptr) && tk64::materialsEnabled()) {
+                            resolvedPaths.back().material = tk64::materialMapPaths(*material);
+                        }
+
+                        if (material != nullptr) {
+                            if (tk64::materialStatsAddMatched(material->textureHash) && !tk64::materialDiagnosticPath().empty()) {
+                                tk64::materialDiagnosticLine("matched " + ReplacementDatabase::hashToString(material->textureHash) +
+                                    " color pack " + std::to_string(it->second.fileSystemIndex) + " material pack " + std::to_string(material->fileSystemIndex) +
+                                    " normal=" + material->normalPath + " orm=" + material->ormPath);
+                            }
+                        }
+                    }
+
                     break;
                 }
             }
         }
     }
 
-    bool TextureCache::useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf) {
+    bool TextureCache::useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf, std::array<uint8_t, 4> *margin) {
         std::unique_lock lock(textureMapMutex);
-        return textureMap.use(hash, submissionFrame, textureIndex, textureScale, textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf);
+        return textureMap.use(hash, submissionFrame, textureIndex, textureScale, textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf, margin);
     }
 
     bool TextureCache::useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex) {
@@ -1548,6 +1721,29 @@ namespace RT64 {
                     entry.state.mipCount = tk64StreamableMipCount(replacement);
                     entry.updateLod = std::min(entry.updateLod, fileLod);
                     entry.drawn = true;
+
+                    // TK64: material maps bound to this entry are needed at the same detail as their color.
+                    const uint32_t colorWidth = (replacement->fullWidth != 0) ? replacement->fullWidth : replacement->width;
+                    for (Texture *map : textureMap.textureMaterialMaps[textureIndex]) {
+                        if (map == nullptr) {
+                            continue;
+                        }
+
+                        auto mapIt = replacementMap.loadedTextureReverseMap.find(map);
+                        if (mapIt == replacementMap.loadedTextureReverseMap.end()) {
+                            continue; // Low mip cache stand-in.
+                        }
+
+                        const uint32_t mapWidth = (map->fullWidth != 0) ? map->fullWidth : map->width;
+                        ResidencyEntry &mapEntry = residencyEntries[mapIt->second->first];
+                        mapEntry.fileSystemIndex = mapIt->second->second.fileSystemIndex;
+                        mapEntry.relativePath = mapIt->second->second.relativePath;
+                        mapEntry.state.currentTopMip = map->topMip;
+                        mapEntry.loadedBytes = map->memorySize;
+                        mapEntry.state.mipCount = tk64StreamableMipCount(map);
+                        mapEntry.updateLod = std::min(mapEntry.updateLod, tk64::materialMapLod(fileLod, colorWidth, mapWidth));
+                        mapEntry.drawn = true;
+                    }
                 }
             }
             else {
@@ -1835,6 +2031,9 @@ namespace RT64 {
         std::vector<std::unordered_map<uint64_t, ReplacementResolvedPath>> fileSystemResolvedPaths;
         std::vector<uint32_t> fileSystemHashVersions;
         std::vector<std::unordered_set<std::string>> fileSystemStreamSets;
+        std::vector<tk64::ResolvedMaterialMap> fileSystemResolvedMaterials(replacementDirectories.size());
+        bool anyMaterials = false;
+        tk64::materialStatsReset();
         for (const ReplacementDirectory &replacementDirectory : replacementDirectories) {
             if (std::filesystem::is_regular_file(replacementDirectory.dirOrZipPath)) {
                 std::unique_ptr<FileSystem> fileSystem = FileSystemZip::create(replacementDirectory.dirOrZipPath, replacementDirectory.zipBasePath);
@@ -1888,6 +2087,22 @@ namespace RT64 {
                             fileSystemHashVersions[i] = db.config.hashVersion;
                             knownHashVersions.insert(db.config.hashVersion);
 
+                            // TK64: materials of the pack.
+                            ReplacementDatabase::MaterialResolveResult materialResult;
+                            db.resolveMaterials(fileSystems[i].get(), uint32_t(i), fileSystemResolvedMaterials[i], materialResult);
+                            tk64::materialStatsAddPack(materialResult.declared, materialResult.resolved, materialResult.missingMaps, materialResult.invalid, materialResult.versionSkipped);
+                            anyMaterials = anyMaterials || !fileSystemResolvedMaterials[i].empty();
+                            if (!tk64::materialDiagnosticPath().empty() && ((materialResult.declared + materialResult.invalid + materialResult.versionSkipped) > 0)) {
+                                tk64::materialDiagnosticLine("pack " + std::to_string(i) + " " + replacementDirectories[i].dirOrZipPath.u8string() +
+                                    ": materialVersion=" + std::to_string(db.config.materialVersion) + " declared=" + std::to_string(materialResult.declared) +
+                                    " resolved=" + std::to_string(materialResult.resolved) + " missingMaps=" + std::to_string(materialResult.missingMaps) +
+                                    " invalid=" + std::to_string(materialResult.invalid) + " versionSkipped=" + std::to_string(materialResult.versionSkipped));
+
+                                for (const std::string &problem : materialResult.problems) {
+                                    tk64::materialDiagnosticLine("  " + problem);
+                                }
+                            }
+
                             if (textureMap.replacementMap.fileSystemIsDirectory) {
                                 textureMap.replacementMap.directoryDatabase = std::move(db);
                             }
@@ -1929,6 +2144,14 @@ namespace RT64 {
         textureMap.replacementMap.fileSystemHashVersions = std::move(fileSystemHashVersions);
         textureMap.replacementMap.fileSystemStreamSets = std::move(fileSystemStreamSets);
         textureMap.replacementMap.fileSystemStreamResolvedPaths.resize(fileSystemCount);
+        if (anyMaterials) {
+            textureMap.replacementMap.fileSystemResolvedMaterials = std::move(fileSystemResolvedMaterials);
+        }
+        else {
+            textureMap.replacementMap.fileSystemResolvedMaterials.clear();
+        }
+
+        tk64::materialDiagnosticWriteStats("load");
 
         // Queue all textures that must be preloaded to the stream queues.
         bool texturesPreloaded = false;

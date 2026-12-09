@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <filesystem>
@@ -89,6 +90,9 @@ namespace RT64 {
         std::vector<uint32_t> fileSystemHashVersions;
         std::vector<std::unordered_set<std::string>> fileSystemStreamSets;
         std::vector<std::unordered_multimap<std::string, ReplacementResolvedPath>> fileSystemStreamResolvedPaths;
+
+        // TK64: materials of each pack, by the texture hash of that pack's hash version. See docs/specs/materials.md.
+        std::vector<tk64::ResolvedMaterialMap> fileSystemResolvedMaterials;
         std::vector<ReplacementDirectory> replacementDirectories;
         uint64_t usedTexturePoolSize = 0;
         uint64_t cachedTexturePoolSize = 0;
@@ -123,6 +127,16 @@ namespace RT64 {
         Texture *texture = nullptr;
         ReplacementShift shift = ReplacementShift::None;
         bool referenceCounted = false;
+        std::array<uint8_t, 4> margin = {};
+    };
+
+    // TK64: a material map texture to bind to the cache entry of a hash.
+    struct MaterialMapAddition {
+        uint64_t hash = 0;
+        uint32_t slot = 0;
+        Texture *texture = nullptr;
+        bool referenceCounted = false;
+        tk64::MaterialShading shading;
     };
 
     struct TextureMap {
@@ -133,7 +147,15 @@ namespace RT64 {
         std::vector<interop::float3> cachedTextureReplacementDimensions;
         std::vector<bool> textureReplacementShiftedByHalf;
         std::vector<bool> textureReplacementReferenceCounted;
+
+        // TK64: material maps bound to each entry (tk64::MaterialMapSlot), and whether each one is reference counted.
+        std::vector<std::array<Texture *, tk64::MaterialMapCount>> textureMaterialMaps;
+        std::vector<std::array<bool, tk64::MaterialMapCount>> textureMaterialMapsReferenceCounted;
+        std::vector<tk64::MaterialShading> textureMaterialShading;
         std::vector<interop::float2> textureScales;
+
+        // TK64: margins of the replacement in native texels (left, top, right, bottom). See docs/specs/texture-margins.md.
+        std::vector<std::array<uint8_t, 4>> textureMargins;
         std::vector<uint64_t> hashes;
         std::vector<uint32_t> freeSpaces;
         std::vector<uint32_t> versions;
@@ -149,13 +171,18 @@ namespace RT64 {
         ~TextureMap();
         void clearReplacements();
         void add(uint64_t hash, uint64_t creationFrame, Texture *texture);
-        void replace(uint64_t hash, Texture *texture, bool shiftedByHalf, bool referenceCounted);
+        void replace(uint64_t hash, Texture *texture, bool shiftedByHalf, bool referenceCounted, const std::array<uint8_t, 4> &margin = {});
 
         // TK64: every cache entry replaced by oldTexture is replaced by newTexture instead, with its scale and dimensions.
         // The caller retires oldTexture through evictedTextures. Returns false and changes nothing if the file is not
         // reference counted.
         bool swapReplacement(Texture *oldTexture, Texture *newTexture);
-        bool use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf);
+
+        // TK64: binds a material map to the entry of hash (nullptr unbinds), with reference counting like replace().
+        // Returns true if the bound texture changed.
+        bool setMaterialMap(uint64_t hash, uint32_t slot, Texture *texture, bool referenceCounted, const tk64::MaterialShading &shading);
+        void unbindMaterialMaps(uint32_t textureIndex);
+        bool use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf, std::array<uint8_t, 4> *margin = nullptr);
         bool evict(uint64_t submissionFrame, std::vector<uint64_t> &evictedHashes);
         void incrementLock();
         void decrementLock();
@@ -272,7 +299,7 @@ namespace RT64 {
         void queueGPUUploadTMEM(uint64_t hash, uint64_t creationFrame, const uint8_t *bytes, int bytesCount, int width, int height, uint32_t tlut, const LoadTile &loadTile, bool decodeTMEM);
         void waitForGPUUploads();
         void addResolvedPaths(uint64_t hash, uint32_t width, uint32_t height, uint32_t tlut, const LoadTile &loadTile, const std::vector<uint8_t> &bytesTMEM, bool decodeTMEM, std::vector<ReplacementResolvedPath> &resolvedPaths, uint64_t exclusiveDbHash = 0);
-        bool useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf);
+        bool useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf, std::array<uint8_t, 4> *margin = nullptr);
         bool useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex);
 
         // TK64: records the level of detail a replacement texture was drawn at (tk64_texture_lod.h). Diagnostic only.

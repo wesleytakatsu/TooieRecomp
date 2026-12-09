@@ -350,6 +350,39 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    // TK64: material maps (docs/specs/materials.md) always stream, so they are packed and get low mips like streamed
+    // colors. A material with a missing map or an unreadable material object stops the tool.
+    {
+        tk64::ResolvedMaterialMap materialMap;
+        RT64::ReplacementDatabase::MaterialResolveResult materialResult;
+        database.resolveMaterials(fileSystem.get(), 0, materialMap, materialResult);
+        if ((materialResult.missingMaps > 0) || (materialResult.invalid > 0) || (materialResult.versionSkipped > 0)) {
+            fprintf(stderr, "Material errors in the database:\n");
+            for (const std::string &problem : materialResult.problems) {
+                fprintf(stderr, "  %s\n", problem.c_str());
+            }
+
+            return 1;
+        }
+
+        for (const auto &it : materialMap) {
+            for (const std::string &mapPath : { it.second.normalPath, it.second.ormPath }) {
+                if (mapPath.empty()) {
+                    continue;
+                }
+
+                const bool isDDS = RT64::ReplacementDatabase::endsWith(RT64::ReplacementDatabase::toLower(mapPath), ".dds");
+                if ((mode != Mode::CreateLowMipCache) || isDDS) {
+                    resolvedPathSet.insert(mapPath);
+                }
+            }
+        }
+
+        if (materialResult.resolved > 0) {
+            fprintf(stdout, "Materials: %u resolved.\n", materialResult.resolved);
+        }
+    }
+
     if (!hashesMissing.empty()) {
         fprintf(stderr, "The following files are specified in the database but are missing from the directory.\n\n");
 

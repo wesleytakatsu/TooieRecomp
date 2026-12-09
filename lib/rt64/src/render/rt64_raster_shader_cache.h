@@ -29,6 +29,9 @@ namespace RT64 {
 
         RenderDevice *device;
         std::unique_ptr<RasterShaderUber> shaderUber;
+
+        // TK64: material ubershader, only created while materials are on (tk64_material.h). Null otherwise.
+        std::unique_ptr<RasterShaderUber> shaderUberMaterial;
         OptimizerCacheSPIRV optimizerCacheSPIRV;
         std::mutex submissionMutex;
         std::queue<ShaderDescription> descQueue;
@@ -54,6 +57,7 @@ namespace RT64 {
         void destroyAll();
         RasterShader *getGPUShader(const ShaderDescription &desc);
         RasterShaderUber *getGPUShaderUber() const;
+        RasterShaderUber *getGPUShaderUberMaterial() const;
         uint32_t shaderCount();
     };
 };

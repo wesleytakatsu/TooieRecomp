@@ -610,6 +610,35 @@ namespace RT64 {
         }
     };
 
+    // TK64: inputs and output of MaterialWorldCS.
+    struct MaterialWorldDescriptorSet : RenderDescriptorSetBase {
+        uint32_t srcPos;
+        uint32_t srcVel;
+        uint32_t srcIndices;
+        uint32_t worldMats;
+        uint32_t dstPos;
+        uint32_t srcViewProjIndices;
+        uint32_t viewProjMats;
+        uint32_t dstEye;
+
+        MaterialWorldDescriptorSet(RenderDevice *device = nullptr) {
+            builder.begin();
+            srcPos = builder.addFormattedBuffer(1);
+            srcVel = builder.addFormattedBuffer(2);
+            srcIndices = builder.addFormattedBuffer(3);
+            worldMats = builder.addStructuredBuffer(4);
+            dstPos = builder.addReadWriteStructuredBuffer(5);
+            srcViewProjIndices = builder.addFormattedBuffer(6);
+            viewProjMats = builder.addStructuredBuffer(7);
+            dstEye = builder.addReadWriteStructuredBuffer(8);
+            builder.end();
+
+            if (device != nullptr) {
+                create(device);
+            }
+        }
+    };
+
     struct RSPWorldDescriptorSet : RenderDescriptorSetBase {
         uint32_t srcPos;
         uint32_t srcVel;

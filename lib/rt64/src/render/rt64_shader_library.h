@@ -47,6 +47,7 @@ namespace RT64 {
         ShaderRecord rspVertexTestZ;
         ShaderRecord rspVertexTestZMS;
         ShaderRecord rspWorld;
+        ShaderRecord materialWorld; // TK64
         ShaderRecord rtCopyColorToDepth;
         ShaderRecord rtCopyDepthToColor;
         ShaderRecord rtCopyColorToDepthMS;

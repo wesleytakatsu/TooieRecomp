@@ -77,6 +77,12 @@ namespace RT64 {
         uint32_t textureCacheSize = 0;
         uint32_t textureCacheGlobalVersion = 0;
         bool textureCacheReplacementMapEnabled = false;
+
+        // TK64: material maps of the cache entries while the material ubershader relights (docs/specs/materials.md),
+        // and the descriptor index each map got in this workload.
+        std::vector<std::array<Texture *, tk64::MaterialMapCount>> textureCacheMaterialMaps;
+        std::vector<tk64::MaterialShading> textureCacheMaterialShading;
+        std::unordered_map<const Texture *, uint32_t> materialMapTextureIndices;
         std::vector<InstanceDrawCall> instanceDrawCallVector;
         std::vector<RenderPipelineProgram> hitGroupVector;
         std::vector<interop::RenderIndices> renderIndicesVector;
@@ -84,8 +90,9 @@ namespace RT64 {
         std::vector<RenderTextureBarrier> dynamicTextureBarrierVector;
         std::unique_ptr<BufferUploader> shaderUploader;
         std::vector<RSPSmoothNormalGenerationCB> rspSmoothNormalVector;
-        std::array<RenderInputSlot, 3> vertexInputSlots;
-        std::array<RenderVertexBufferView, 3> indexedVertexViews;
+        std::array<RenderInputSlot, 5> vertexInputSlots; // TK64: 4th and 5th slots are the world and camera positions (materials).
+        std::array<RenderVertexBufferView, 5> indexedVertexViews;
+        uint32_t indexedVertexViewCount = 3;
         std::array<RenderVertexBufferView, 3> rawVertexViews;
         RenderIndexBufferView indexBufferView;
         RenderBuffer *testZIndexBuffer = nullptr;
@@ -181,6 +188,7 @@ namespace RT64 {
         uint32_t getDestinationIndex();
         uint32_t getTextureIndex(RenderTarget *renderTarget);
         uint32_t getTextureIndex(const FramebufferManager::TileCopy &tileCopy);
+        uint32_t getMaterialMapTextureIndex(const Texture *map);
         void updateMultisampling();
         void updateShaderDescriptorSet(RenderWorker *worker, const DrawBuffers *drawBuffers, const OutputBuffers *outputBuffers, bool raytracingEnabled);
         TextureSlotSource resolveTextureSlotSource(uint32_t textureIndex) const;
