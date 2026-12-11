@@ -47,6 +47,7 @@ namespace RT64 {
 #               ifdef TK64_MOBILE
                 float primDepth;
 #               endif
+                uint32_t materialMode; // TK64: RasterParams::materialMode of the material ubershader, 0 otherwise.
             } triangles;
 
             struct {

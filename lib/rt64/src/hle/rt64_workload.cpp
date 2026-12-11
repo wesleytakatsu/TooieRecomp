@@ -162,6 +162,7 @@ namespace RT64 {
 
     void Workload::resetWorldOutputBuffers() {
         outputBuffers.worldPosBuffer.computedSize = 0;
+        outputBuffers.materialEyeBuffer.computedSize = 0;
         outputBuffers.worldNormBuffer.computedSize = 0;
         outputBuffers.worldVelBuffer.computedSize = 0;
     }
@@ -252,7 +253,9 @@ namespace RT64 {
         updateOutputBuffer(worker, outputBuffers.screenPosBuffer, vertexCount * sizeof(float) * 4, RenderBufferFlag::VERTEX);
         updateOutputBuffer(worker, outputBuffers.genTexCoordBuffer, vertexCount * sizeof(float) * 2, RenderBufferFlag::VERTEX);
         updateOutputBuffer(worker, outputBuffers.shadedColBuffer, vertexCount * sizeof(float) * 4, RenderBufferFlag::VERTEX);
-        updateOutputBuffer(worker, outputBuffers.worldPosBuffer, vertexCount * sizeof(float) * 4, rtInputFlag);
+        // TK64: also a vertex stream of the material ubershader.
+        updateOutputBuffer(worker, outputBuffers.worldPosBuffer, vertexCount * sizeof(float) * 4, rtInputFlag | RenderBufferFlag::VERTEX);
+        updateOutputBuffer(worker, outputBuffers.materialEyeBuffer, vertexCount * sizeof(float) * 4, RenderBufferFlag::VERTEX);
         updateOutputBuffer(worker, outputBuffers.worldNormBuffer, vertexCount * sizeof(float) * 4);
         updateOutputBuffer(worker, outputBuffers.worldVelBuffer, vertexCount * sizeof(float) * 4);
         updateOutputBuffer(worker, outputBuffers.testZIndexBuffer, extended.testZIndexCount * sizeof(uint32_t), RenderBufferFlag::INDEX | RenderBufferFlag::STORAGE);

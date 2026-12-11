@@ -181,6 +181,7 @@ namespace RT64 {
         ComputedBuffer genTexCoordBuffer;
         ComputedBuffer shadedColBuffer;
         ComputedBuffer worldPosBuffer;
+        ComputedBuffer materialEyeBuffer; // TK64: camera position of each vertex for the material ubershader.
         ComputedBuffer worldNormBuffer;
         ComputedBuffer worldVelBuffer;
         ComputedBuffer testZIndexBuffer;

@@ -2,12 +2,14 @@
 // RT64
 //
 
+#include <array>
 #include <filesystem>
 #include <unordered_set>
 
 #include <json/json.hpp>
 
 #include "rt64_filesystem.h"
+#include "tk64/tk64_material.h"
 
 using json = nlohmann::json;
 
@@ -61,6 +63,9 @@ namespace RT64 {
         ReplacementShift defaultShift = ReplacementShift::Half;
         uint32_t configurationVersion = 3;
         uint32_t hashVersion = 5;
+
+        // TK64: version of the "material" objects of the entries. 0 (absent) means the pack declares no materials.
+        uint32_t materialVersion = 0;
     };
 
     struct ReplacementHashes {
@@ -73,6 +78,23 @@ namespace RT64 {
         ReplacementHashes hashes;
         ReplacementOperation operation = ReplacementOperation::Auto;
         ReplacementShift shift = ReplacementShift::Auto;
+
+        // TK64: optional material maps of the texture. An entry with a material and no path does not replace the color
+        // and takes no part in auto-path resolution (material-only packs). See docs/specs/materials.md.
+        tk64::ReplacementMaterial material;
+
+        // TK64: why the "material" object of the entry was rejected when parsing. Not saved.
+        std::string materialError;
+
+        // TK64: extra native texels the replacement draws around the original tile (left, top, right, bottom), so a
+        // clamped edge that the geometry samples past shows drawn content instead of the repeated last texel. The image
+        // covers the tile plus these margins. Key "margin" in rt64.json; zeros are the RT64 behavior.
+        // See docs/specs/texture-margins.md.
+        std::array<uint8_t, 4> margin = {};
+
+        bool isMaterialOnly() const {
+            return path.empty() && !material.isEmpty();
+        }
 
         bool isEmpty() const {
             return hashes.rt64.empty();
@@ -99,6 +121,12 @@ namespace RT64 {
         ReplacementOperation originalOperation = ReplacementOperation::Auto;
         ReplacementShift resolvedShift = ReplacementShift::Auto;
         ReplacementShift originalShift = ReplacementShift::Auto;
+
+        // TK64: margins of the entry (ReplacementTexture::margin).
+        std::array<uint8_t, 4> margin = {};
+
+        // TK64: map files of the hash's material, set by TextureCache::addResolvedPaths while materials are on.
+        tk64::MaterialMapPaths material;
     };
 
     struct ReplacementMipmapCacheHeader {
@@ -129,6 +157,20 @@ namespace RT64 {
         void resolvePaths(const FileSystem *fileSystem, uint32_t fileSystemIndex, std::unordered_map<uint64_t, ReplacementResolvedPath> &resolvedPathMap, bool onlyDDS, std::vector<uint64_t> *hashesMissing = nullptr, std::unordered_set<std::string> *pathsToPreload = nullptr);
         void resolveOperations(std::unordered_map<uint64_t, ReplacementResolvedPath> &resolvedPathMap);
         void resolveShifts(std::unordered_map<uint64_t, ReplacementResolvedPath> &resolvedPathMap);
+
+        // TK64: counters of resolveMaterials.
+        struct MaterialResolveResult {
+            uint32_t declared = 0;
+            uint32_t resolved = 0;
+            uint32_t missingMaps = 0;
+            uint32_t invalid = 0;
+            uint32_t versionSkipped = 0;
+            std::vector<std::string> problems; // One line per dropped material, for the diagnostic report.
+        };
+
+        // TK64: finds the map files of every material of this database in the file system. Materials of a database
+        // whose materialVersion is not supported are skipped. A material with a missing map is dropped as a whole.
+        void resolveMaterials(const FileSystem *fileSystem, uint32_t fileSystemIndex, tk64::ResolvedMaterialMap &resolvedMaterialMap, MaterialResolveResult &result) const;
         static uint64_t stringToHash(const std::string &str);
         static std::string hashToString(uint32_t hash);
         static std::string hashToString(uint64_t hash);

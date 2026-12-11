@@ -11,6 +11,7 @@ namespace RT64 {
 
     VertexProcessor::VertexProcessor(RenderDevice *device) {
         descriptorSet = std::make_unique<RSPWorldDescriptorSet>(device);
+        materialDescriptorSet = std::make_unique<MaterialWorldDescriptorSet>(device);
     }
 
     VertexProcessor::~VertexProcessor() { }
@@ -23,6 +24,20 @@ namespace RT64 {
         worldCB.prevFrameWeight = p.prevFrameWeight;
         worldCB.curFrameWeight = p.curFrameWeight;
         p.outputBuffers->worldPosBuffer.computedSize += worldCB.vertexCount * sizeof(float) * 4;
+        positionsOnly = p.positionsOnly;
+        if (positionsOnly) {
+            materialDescriptorSet->setBuffer(materialDescriptorSet->srcPos, p.drawBuffers->positionBuffer.get(), p.drawBuffers->positionBuffer.getView(0));
+            materialDescriptorSet->setBuffer(materialDescriptorSet->srcVel, p.drawBuffers->velocityBuffer.get(), p.drawBuffers->velocityBuffer.getView(0));
+            materialDescriptorSet->setBuffer(materialDescriptorSet->srcIndices, p.drawBuffers->worldIndicesBuffer.get(), p.drawBuffers->worldIndicesBuffer.getView(0));
+            materialDescriptorSet->setBuffer(materialDescriptorSet->worldMats, p.drawBuffers->worldTransformsBuffer.get(), RenderBufferStructuredView(sizeof(interop::float4x4)));
+            materialDescriptorSet->setBuffer(materialDescriptorSet->dstPos, p.outputBuffers->worldPosBuffer.buffer.get(), RenderBufferStructuredView(sizeof(float) * 4));
+            materialDescriptorSet->setBuffer(materialDescriptorSet->srcViewProjIndices, p.drawBuffers->viewProjIndicesBuffer.get(), p.drawBuffers->viewProjIndicesBuffer.getView(0));
+            materialDescriptorSet->setBuffer(materialDescriptorSet->viewProjMats, p.drawBuffers->viewProjTransformsBuffer.get(), RenderBufferStructuredView(sizeof(interop::float4x4)));
+            materialDescriptorSet->setBuffer(materialDescriptorSet->dstEye, p.outputBuffers->materialEyeBuffer.buffer.get(), RenderBufferStructuredView(sizeof(float) * 4));
+            p.outputBuffers->materialEyeBuffer.computedSize = p.outputBuffers->worldPosBuffer.computedSize;
+            return;
+        }
+
         p.outputBuffers->worldNormBuffer.computedSize += worldCB.vertexCount * sizeof(float) * 4;
         p.outputBuffers->worldVelBuffer.computedSize += worldCB.vertexCount * sizeof(float) * 4;
         
@@ -40,6 +55,29 @@ namespace RT64 {
 
     void VertexProcessor::recordCommandList(RenderWorker *worker, const ShaderLibrary *shaderLibrary, const OutputBuffers *outputBuffers) {
         if (worldCB.vertexCount == 0) {
+            return;
+        }
+
+        if (positionsOnly) {
+            const uint32_t ThreadGroupSize = 64;
+            const uint32_t dispatchCount = (worldCB.vertexCount + ThreadGroupSize - 1) / ThreadGroupSize;
+            const RenderBufferBarrier writeBarriers[] = {
+                RenderBufferBarrier(outputBuffers->worldPosBuffer.buffer.get(), RenderBufferAccess::WRITE),
+                RenderBufferBarrier(outputBuffers->materialEyeBuffer.buffer.get(), RenderBufferAccess::WRITE)
+            };
+
+            worker->commandList->barriers(RenderBarrierStage::COMPUTE, writeBarriers, uint32_t(std::size(writeBarriers)));
+            worker->commandList->setPipeline(shaderLibrary->materialWorld.pipeline.get());
+            worker->commandList->setComputePipelineLayout(shaderLibrary->materialWorld.pipelineLayout.get());
+            worker->commandList->setComputePushConstants(0, &worldCB);
+            worker->commandList->setComputeDescriptorSet(materialDescriptorSet->get(), 0);
+            worker->commandList->dispatch(dispatchCount, 1, 1);
+            const RenderBufferBarrier readBarriers[] = {
+                RenderBufferBarrier(outputBuffers->worldPosBuffer.buffer.get(), RenderBufferAccess::READ),
+                RenderBufferBarrier(outputBuffers->materialEyeBuffer.buffer.get(), RenderBufferAccess::READ)
+            };
+
+            worker->commandList->barriers(RenderBarrierStage::GRAPHICS, readBarriers, uint32_t(std::size(readBarriers)));
             return;
         }
 

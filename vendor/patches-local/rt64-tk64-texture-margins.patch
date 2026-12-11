@@ -1,0 +1,451 @@
+diff --git a/src/common/rt64_replacement_database.cpp b/src/common/rt64_replacement_database.cpp
+index 74f2f8d..95b40a1 100644
+--- a/src/common/rt64_replacement_database.cpp
++++ b/src/common/rt64_replacement_database.cpp
+@@ -194,7 +194,7 @@ namespace RT64 {
+             }
+         }
+ 
+-        auto addResolvedPath = [&](uint64_t hash, const std::string &relativePath, ReplacementOperation operation, ReplacementShift shift) {
++        auto addResolvedPath = [&](uint64_t hash, const std::string &relativePath, ReplacementOperation operation, ReplacementShift shift, const std::array<uint8_t, 4> &margin) {
+             // Do not modify the entry if it's already in the map.
+             if (resolvedPathMap.find(hash) != resolvedPathMap.end()) {
+                 return;
+@@ -208,6 +208,7 @@ namespace RT64 {
+             resolvedPath.originalShift = shift;
+             resolvedPath.resolvedOperation = resolveOperation(relativePath, operation);
+             resolvedPath.resolvedShift = resolveShift(relativePath, shift);
++            resolvedPath.margin = margin;
+ 
+             if ((resolvedPath.resolvedOperation == ReplacementOperation::Preload) && (pathsToPreload != nullptr)) {
+                 pathsToPreload->insert(relativePath);
+@@ -230,7 +231,7 @@ namespace RT64 {
+                     if (!canonicalPath.empty() && fileSystem->exists(canonicalPath)) {
+                         if (!onlyDDS || (i == 0)) {
+                             std::string relativePathFinal = FileSystem::toForwardSlashes(canonicalPath);
+-                            addResolvedPath(hashRT64, relativePathFinal, texture.operation, texture.shift);
++                            addResolvedPath(hashRT64, relativePathFinal, texture.operation, texture.shift, texture.margin);
+                         }
+ 
+                         fileExists = true;
+@@ -259,7 +260,7 @@ namespace RT64 {
+                 auto it = autoPathMap.find(searchString);
+                 if (it != autoPathMap.end()) {
+                     uint64_t hashRT64 = ReplacementDatabase::stringToHash(texture.hashes.rt64);
+-                    addResolvedPath(hashRT64, it->second, texture.operation, texture.shift);
++                    addResolvedPath(hashRT64, it->second, texture.operation, texture.shift, texture.margin);
+                 }
+             }
+ 
+@@ -463,6 +464,10 @@ namespace RT64 {
+         if (!texture.material.isEmpty()) {
+             tk64::writeMaterial(j["material"], texture.material);
+         }
++
++        if (texture.margin != defaultTexture.margin) {
++            j["margin"] = { texture.margin[0], texture.margin[1], texture.margin[2], texture.margin[3] };
++        }
+     }
+ 
+     void from_json(const json &j, ReplacementTexture &texture) {
+@@ -479,6 +484,27 @@ namespace RT64 {
+         if ((material != j.end()) && !material->is_null()) {
+             tk64::parseMaterial(*material, texture.material, &texture.materialError);
+         }
++
++        // TK64: "margin": [left, top, right, bottom], native texels 0-255. Anything else leaves no margin.
++        texture.margin = {};
++        auto margin = j.find("margin");
++        if ((margin != j.end()) && margin->is_array() && (margin->size() == 4)) {
++            std::array<uint8_t, 4> parsed = {};
++            bool valid = true;
++            for (size_t i = 0; i < 4; i++) {
++                const json &value = (*margin)[i];
++                if (!value.is_number_integer() || (value.get<int64_t>() < 0) || (value.get<int64_t>() > 255)) {
++                    valid = false;
++                    break;
++                }
++
++                parsed[i] = uint8_t(value.get<int64_t>());
++            }
++
++            if (valid) {
++                texture.margin = parsed;
++            }
++        }
+     }
+ 
+     void to_json(json &j, const ReplacementOperationFilter &operationFilter) {
+diff --git a/src/common/rt64_replacement_database.h b/src/common/rt64_replacement_database.h
+index 18e54d5..d40e2f1 100644
+--- a/src/common/rt64_replacement_database.h
++++ b/src/common/rt64_replacement_database.h
+@@ -2,6 +2,7 @@
+ // RT64
+ //
+ 
++#include <array>
+ #include <filesystem>
+ #include <unordered_set>
+ 
+@@ -85,6 +86,12 @@ namespace RT64 {
+         // TK64: why the "material" object of the entry was rejected when parsing. Not saved.
+         std::string materialError;
+ 
++        // TK64: extra native texels the replacement draws around the original tile (left, top, right, bottom), so a
++        // clamped edge that the geometry samples past shows drawn content instead of the repeated last texel. The image
++        // covers the tile plus these margins. Key "margin" in rt64.json; zeros are the RT64 behavior.
++        // See docs/specs/texture-margins.md.
++        std::array<uint8_t, 4> margin = {};
++
+         bool isMaterialOnly() const {
+             return path.empty() && !material.isEmpty();
+         }
+@@ -115,6 +122,9 @@ namespace RT64 {
+         ReplacementShift resolvedShift = ReplacementShift::Auto;
+         ReplacementShift originalShift = ReplacementShift::Auto;
+ 
++        // TK64: margins of the entry (ReplacementTexture::margin).
++        std::array<uint8_t, 4> margin = {};
++
+         // TK64: map files of the hash's material, set by TextureCache::addResolvedPaths while materials are on.
+         tk64::MaterialMapPaths material;
+     };
+diff --git a/src/render/rt64_framebuffer_renderer.cpp b/src/render/rt64_framebuffer_renderer.cpp
+index c71f9a8..4a75461 100644
+--- a/src/render/rt64_framebuffer_renderer.cpp
++++ b/src/render/rt64_framebuffer_renderer.cpp
+@@ -273,6 +273,10 @@ namespace RT64 {
+             dstGPUTiles[i].padding0 = 0;
+             dstGPUTiles[i].padding1 = 0;
+             dstGPUTiles[i].padding2 = 0;
++            dstGPUTiles[i].flags.hasMargin = 0;
++            dstGPUTiles[i].flags.reserved = 0;
++            dstGPUTiles[i].flags.marginLeft = 0;
++            dstGPUTiles[i].flags.marginTop = 0;
+ 
+             if (!callTile.valid) {
+                 continue;
+@@ -306,7 +310,8 @@ namespace RT64 {
+                 bool textureReplaced = false;
+                 bool hasMipmaps = false;
+                 bool shiftedByHalf = false;
+-                textureCache->useTexture(callTile.tmemHashOrID, submissionFrame, textureIndex, gpuTile.tcScale, gpuTile.textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf);
++                std::array<uint8_t, 4> margin = {};
++                textureCache->useTexture(callTile.tmemHashOrID, submissionFrame, textureIndex, gpuTile.tcScale, gpuTile.textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf, &margin);
+ 
+                 // Describe the GPU tile for a regular texture.
+                 gpuTile.ulScale.x = gpuTile.tcScale.x;
+@@ -321,6 +326,10 @@ namespace RT64 {
+                 gpuTile.flags.rawTMEM = !textureReplaced && callTile.rawTMEM;
+                 gpuTile.flags.hasMipmaps = hasMipmaps;
+                 gpuTile.flags.shiftedByHalf = shiftedByHalf;
++                gpuTile.flags.hasMargin = textureReplaced && (margin != std::array<uint8_t, 4>{});
++                gpuTile.flags.reserved = 0;
++                gpuTile.flags.marginLeft = gpuTile.flags.hasMargin ? margin[0] : 0;
++                gpuTile.flags.marginTop = gpuTile.flags.hasMargin ? margin[1] : 0;
+ 
+                 // TK64: normal map of the replacement for the material ubershader: descriptor index + 1 in the low bits,
+                 // green down in bit 31, strength (the material's, times the host's scale) as float bits.
+diff --git a/src/render/rt64_texture_cache.cpp b/src/render/rt64_texture_cache.cpp
+index 609307f..f95b918 100644
+--- a/src/render/rt64_texture_cache.cpp
++++ b/src/render/rt64_texture_cache.cpp
+@@ -238,6 +238,7 @@ namespace RT64 {
+                 textureReplacements[i] = nullptr;
+                 textureReplacementShiftedByHalf[i] = false;
+                 textureReplacementReferenceCounted[i] = false;
++                textureMargins[i] = {};
+                 versions[i]++;
+             }
+ 
+@@ -272,6 +273,7 @@ namespace RT64 {
+             textureMaterialMapsReferenceCounted.back().fill(false);
+             textureMaterialShading.emplace_back();
+             textureScales.push_back(IdentityScale);
++            textureMargins.emplace_back();
+             hashes.push_back(0);
+             versions.push_back(0);
+             creationFrames.push_back(0);
+@@ -288,6 +290,7 @@ namespace RT64 {
+         textureMaterialMapsReferenceCounted[textureIndex].fill(false);
+         textureMaterialShading[textureIndex] = tk64::MaterialShading();
+         textureScales[textureIndex] = IdentityScale;
++        textureMargins[textureIndex] = {};
+         hashes[textureIndex] = hash;
+         versions[textureIndex]++;
+         creationFrames[textureIndex] = creationFrame;
+@@ -297,7 +300,14 @@ namespace RT64 {
+         listIterators[textureIndex] = accessList.begin();
+     }
+ 
+-    void TextureMap::replace(uint64_t hash, Texture *texture, bool shiftedByHalf, bool referenceCounted) {
++    // TK64: replacement texels per native texel. The image covers the native size plus the margins (texture-margins.md).
++    static interop::float2 replacementScale(const Texture *texture, const Texture *replacedTexture, const std::array<uint8_t, 4> &margin) {
++        const float nativeWidth = float(replacedTexture->width) + float(margin[0]) + float(margin[2]);
++        const float nativeHeight = float(replacedTexture->height) + float(margin[1]) + float(margin[3]);
++        return { float(texture->width) / nativeWidth, float(texture->height) / nativeHeight };
++    }
++
++    void TextureMap::replace(uint64_t hash, Texture *texture, bool shiftedByHalf, bool referenceCounted, const std::array<uint8_t, 4> &margin) {
+         const auto it = hashMap.find(hash);
+         if (it == hashMap.end()) {
+             return;
+@@ -308,6 +318,13 @@ namespace RT64 {
+         if (texture == textureReplacements[it->second]) {
+             // The exception is that the shifting mode can be changed in real-time by the user while editing, so we update it regardless.
+             textureReplacementShiftedByHalf[it->second] = shiftedByHalf;
++            if (textureMargins[it->second] != margin) {
++                textureMargins[it->second] = margin;
++                textureScales[it->second] = replacementScale(texture, textures[it->second], margin);
++                versions[it->second]++;
++                globalVersion++;
++            }
++
+             return;
+         }
+ 
+@@ -320,7 +337,8 @@ namespace RT64 {
+         textureReplacements[it->second] = texture;
+         textureReplacementShiftedByHalf[it->second] = shiftedByHalf;
+         textureReplacementReferenceCounted[it->second] = referenceCounted;
+-        textureScales[it->second] = { float(texture->width) / float(replacedTexture->width), float(texture->height) / float(replacedTexture->height) };
++        textureMargins[it->second] = margin;
++        textureScales[it->second] = replacementScale(texture, replacedTexture, margin);
+         cachedTextureReplacementDimensions[it->second] = interop::float3(float(texture->width), float(texture->height), float(texture->mipmaps));
+         versions[it->second]++;
+         globalVersion++;
+@@ -344,7 +362,7 @@ namespace RT64 {
+             textureReplacements[i] = newTexture;
+             const Texture *replacedTexture = textures[i];
+             if (replacedTexture != nullptr) {
+-                textureScales[i] = { float(newTexture->width) / float(replacedTexture->width), float(newTexture->height) / float(replacedTexture->height) };
++                textureScales[i] = replacementScale(newTexture, replacedTexture, textureMargins[i]);
+             }
+ 
+             cachedTextureReplacementDimensions[i] = interop::float3(float(newTexture->width), float(newTexture->height), float(newTexture->mipmaps));
+@@ -407,8 +425,12 @@ namespace RT64 {
+         }
+     }
+ 
+-    bool TextureMap::use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf) {
++    bool TextureMap::use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf, std::array<uint8_t, 4> *margin) {
+         textureScale = IdentityScale;
++        if (margin != nullptr) {
++            *margin = {};
++        }
++
+         hasMipmaps = false;
+         shiftedByHalf = false;
+ 
+@@ -427,6 +449,9 @@ namespace RT64 {
+             textureDimensions = cachedTextureReplacementDimensions[textureIndex];
+             hasMipmaps = (textureReplacements[textureIndex]->mipmaps > 1);
+             shiftedByHalf = textureReplacementShiftedByHalf[textureIndex];
++            if (margin != nullptr) {
++                *margin = textureMargins[textureIndex];
++            }
+         }
+         else {
+             textureDimensions = cachedTextureDimensions[textureIndex];
+@@ -1419,7 +1444,7 @@ namespace RT64 {
+                     if (replacementTexture != nullptr) {
+                         // We don't use reference counting on preloaded textures or low mip cache versions, as they're permanently allocated in memory.
+                         bool referenceCounted = (resolvedPath.resolvedOperation != ReplacementOperation::Preload) && (replacementTexture != lowMipCacheTexture);
+-                        replacementMapAdditions.emplace_back(ReplacementMapAddition{ resolvedPath.textureHash, replacementTexture, resolvedPath.resolvedShift, referenceCounted });
++                        replacementMapAdditions.emplace_back(ReplacementMapAddition{ resolvedPath.textureHash, replacementTexture, resolvedPath.resolvedShift, referenceCounted, resolvedPath.margin });
+                     }
+ 
+                     // TK64: material maps stream like colors, from the material's pack. Until a map is loaded, its low mip
+@@ -1528,7 +1553,7 @@ namespace RT64 {
+                     }
+ 
+                     for (const ReplacementMapAddition &addition : replacementMapAdditions) {
+-                        textureMap.replace(addition.hash, addition.texture, addition.shift == ReplacementShift::Half, addition.referenceCounted);
++                        textureMap.replace(addition.hash, addition.texture, addition.shift == ReplacementShift::Half, addition.referenceCounted, addition.margin);
+                     }
+ 
+                     // TK64: material maps, after their colors.
+@@ -1649,9 +1674,9 @@ namespace RT64 {
+         }
+     }
+ 
+-    bool TextureCache::useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf) {
++    bool TextureCache::useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf, std::array<uint8_t, 4> *margin) {
+         std::unique_lock lock(textureMapMutex);
+-        return textureMap.use(hash, submissionFrame, textureIndex, textureScale, textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf);
++        return textureMap.use(hash, submissionFrame, textureIndex, textureScale, textureDimensions, textureReplaced, hasMipmaps, shiftedByHalf, margin);
+     }
+ 
+     bool TextureCache::useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex) {
+diff --git a/src/render/rt64_texture_cache.h b/src/render/rt64_texture_cache.h
+index 0cecca7..6bd9f05 100644
+--- a/src/render/rt64_texture_cache.h
++++ b/src/render/rt64_texture_cache.h
+@@ -127,6 +127,7 @@ namespace RT64 {
+         Texture *texture = nullptr;
+         ReplacementShift shift = ReplacementShift::None;
+         bool referenceCounted = false;
++        std::array<uint8_t, 4> margin = {};
+     };
+ 
+     // TK64: a material map texture to bind to the cache entry of a hash.
+@@ -152,6 +153,9 @@ namespace RT64 {
+         std::vector<std::array<bool, tk64::MaterialMapCount>> textureMaterialMapsReferenceCounted;
+         std::vector<tk64::MaterialShading> textureMaterialShading;
+         std::vector<interop::float2> textureScales;
++
++        // TK64: margins of the replacement in native texels (left, top, right, bottom). See docs/specs/texture-margins.md.
++        std::vector<std::array<uint8_t, 4>> textureMargins;
+         std::vector<uint64_t> hashes;
+         std::vector<uint32_t> freeSpaces;
+         std::vector<uint32_t> versions;
+@@ -167,7 +171,7 @@ namespace RT64 {
+         ~TextureMap();
+         void clearReplacements();
+         void add(uint64_t hash, uint64_t creationFrame, Texture *texture);
+-        void replace(uint64_t hash, Texture *texture, bool shiftedByHalf, bool referenceCounted);
++        void replace(uint64_t hash, Texture *texture, bool shiftedByHalf, bool referenceCounted, const std::array<uint8_t, 4> &margin = {});
+ 
+         // TK64: every cache entry replaced by oldTexture is replaced by newTexture instead, with its scale and dimensions.
+         // The caller retires oldTexture through evictedTextures. Returns false and changes nothing if the file is not
+@@ -178,7 +182,7 @@ namespace RT64 {
+         // Returns true if the bound texture changed.
+         bool setMaterialMap(uint64_t hash, uint32_t slot, Texture *texture, bool referenceCounted, const tk64::MaterialShading &shading);
+         void unbindMaterialMaps(uint32_t textureIndex);
+-        bool use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf);
++        bool use(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf, std::array<uint8_t, 4> *margin = nullptr);
+         bool evict(uint64_t submissionFrame, std::vector<uint64_t> &evictedHashes);
+         void incrementLock();
+         void decrementLock();
+@@ -295,7 +299,7 @@ namespace RT64 {
+         void queueGPUUploadTMEM(uint64_t hash, uint64_t creationFrame, const uint8_t *bytes, int bytesCount, int width, int height, uint32_t tlut, const LoadTile &loadTile, bool decodeTMEM);
+         void waitForGPUUploads();
+         void addResolvedPaths(uint64_t hash, uint32_t width, uint32_t height, uint32_t tlut, const LoadTile &loadTile, const std::vector<uint8_t> &bytesTMEM, bool decodeTMEM, std::vector<ReplacementResolvedPath> &resolvedPaths, uint64_t exclusiveDbHash = 0);
+-        bool useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf);
++        bool useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex, interop::float2 &textureScale, interop::float3 &textureDimensions, bool &textureReplaced, bool &hasMipmaps, bool &shiftedByHalf, std::array<uint8_t, 4> *margin = nullptr);
+         bool useTexture(uint64_t hash, uint64_t submissionFrame, uint32_t &textureIndex);
+ 
+         // TK64: records the level of detail a replacement texture was drawn at (tk64_texture_lod.h). Diagnostic only.
+diff --git a/src/shaders/RasterPS.hlsl b/src/shaders/RasterPS.hlsl
+index 0d37fc3..d4e44dd 100644
+--- a/src/shaders/RasterPS.hlsl
++++ b/src/shaders/RasterPS.hlsl
+@@ -103,6 +103,11 @@ void tk64MaterialUVTransform(OtherMode otherMode, RenderFlags renderFlags, const
+     if (gpuTileFlagShiftedByHalf(gpuTile.flags)) {
+         uvOffset += (0.5f * gpuTile.tcScale) / textureSize;
+     }
++
++    // The maps cover the same image as the color, margins included (docs/specs/texture-margins.md).
++    if (gpuTileFlagHasMargin(gpuTile.flags)) {
++        uvOffset += (gpuTileMarginStart(gpuTile.flags) * gpuTile.tcScale) / textureSize;
++    }
+ }
+ 
+ // Parallax occlusion mapping: the offset, in vertex UV units, from where the eye ray enters the surface to where it
+@@ -207,6 +212,10 @@ float tk64MaterialRatio(OtherMode otherMode, RenderFlags renderFlags, float2 ver
+     }
+ 
+     uv -= ((float2(rdpTile.uls, rdpTile.ult) * gpuTile.ulScale) / 4.0f) / textureSize;
++    if (gpuTileFlagHasMargin(gpuTile.flags)) {
++        uv += (gpuTileMarginStart(gpuTile.flags) * gpuTile.tcScale) / textureSize;
++    }
++
+     const float2 ddxUV = ddxVertexUV * uvScale;
+     const float2 ddyUV = ddyVertexUV * uvScale;
+ 
+diff --git a/src/shaders/TextureSampler.hlsli b/src/shaders/TextureSampler.hlsli
+index 3ead263..4202580 100644
+--- a/src/shaders/TextureSampler.hlsli
++++ b/src/shaders/TextureSampler.hlsli
+@@ -72,16 +72,30 @@ void computeLOD(OtherMode otherMode, uint rdpTileCount, float2 primLOD, float re
+ }
+ 
+ float4 clampWrapMirrorSample(const RDPTile rdpTile, const GPUTile gpuTile, float2 tcScale, int2 texelInt, uint tlut, bool gpuTileUsesTMEM, uint mipLevel) {
+-    if (rdpTile.cms & G_TX_CLAMP) {
++    // TK64: a replacement with margins clamps at the edge of its whole image, tile plus margins, and its clamped axes
++    // do not wrap (docs/specs/texture-margins.md).
++    const bool marginS = gpuTileFlagHasMargin(gpuTile.flags) && ((rdpTile.cms & G_TX_CLAMP) != 0);
++    const bool marginT = gpuTileFlagHasMargin(gpuTile.flags) && ((rdpTile.cmt & G_TX_CLAMP) != 0);
++    const int2 marginExtent = int2(round(gpuTile.textureDimensions.xy * tcScale / gpuTile.tcScale));
++    if (marginS) {
++        texelInt.x = clamp(texelInt.x, 0, marginExtent.x - 1);
++    }
++    else if (rdpTile.cms & G_TX_CLAMP) {
+         texelInt.x = clamp(texelInt.x, 0, (round(tcScale.x * rdpTile.lrs) / 4) - (round(tcScale.x * rdpTile.uls) / 4) + round(tcScale.x - 1.0f));
+     }
+ 
+-    if (rdpTile.cmt & G_TX_CLAMP) {
++    if (marginT) {
++        texelInt.y = clamp(texelInt.y, 0, marginExtent.y - 1);
++    }
++    else if (rdpTile.cmt & G_TX_CLAMP) {
+         texelInt.y = clamp(texelInt.y, 0, (round(tcScale.y * rdpTile.lrt) / 4) - (round(tcScale.y * rdpTile.ult) / 4) + round(tcScale.y - 1.0f));
+     }
+-    
++
+     const int masks = round(rdpTile.masks * tcScale.x);
+-    if ((rdpTile.cms & G_TX_MIRROR) && (masks > 0) && (modulo(texelInt.x, masks * 2) >= masks)) {
++    if (marginS) {
++        // Already inside the image.
++    }
++    else if ((rdpTile.cms & G_TX_MIRROR) && (masks > 0) && (modulo(texelInt.x, masks * 2) >= masks)) {
+         texelInt.x = (masks - 1) - modulo(texelInt.x, masks);
+     }
+     else {
+@@ -89,7 +103,10 @@ float4 clampWrapMirrorSample(const RDPTile rdpTile, const GPUTile gpuTile, float
+     }
+ 
+     const int maskt = round(rdpTile.maskt * tcScale.y);
+-    if ((rdpTile.cmt & G_TX_MIRROR) && (maskt > 0) && (modulo(texelInt.y, maskt * 2) >= maskt)) {
++    if (marginT) {
++        // Already inside the image.
++    }
++    else if ((rdpTile.cmt & G_TX_MIRROR) && (maskt > 0) && (modulo(texelInt.y, maskt * 2) >= maskt)) {
+         texelInt.y = (maskt - 1) - modulo(texelInt.y, maskt);
+     }
+     else {
+@@ -243,6 +260,11 @@ float4 sampleTexture(OtherMode otherMode, RenderFlags renderFlags, float2 inputU
+     
+     uvCoord *= gpuTile.tcScale;
+     uvCoord -= (float2(rdpTile.uls, rdpTile.ult) * gpuTile.ulScale) / 4.0f;
++
++    // TK64: a replacement with margins starts before the tile; move into its image (docs/specs/texture-margins.md).
++    if (gpuTileFlagHasMargin(gpuTile.flags)) {
++        uvCoord += gpuTileMarginStart(gpuTile.flags) * gpuTile.tcScale;
++    }
+     
+     const uint filter = otherMode.textFilt();
+     const uint cycleType = otherMode.cycleType();
+diff --git a/src/shared/rt64_gpu_tile.h b/src/shared/rt64_gpu_tile.h
+index ec9c82a..6800b51 100644
+--- a/src/shared/rt64_gpu_tile.h
++++ b/src/shared/rt64_gpu_tile.h
+@@ -18,6 +18,11 @@ namespace interop {
+             uint rawTMEM : 1;
+             uint hasMipmaps : 1;
+             uint shiftedByHalf : 1;
++            // TK64: the replacement has margins (docs/specs/texture-margins.md); left and top in native texels.
++            uint hasMargin : 1;
++            uint reserved : 1;
++            uint marginLeft : 8;
++            uint marginTop : 8;
+         };
+ 
+         uint value;
+@@ -49,6 +54,15 @@ namespace interop {
+     bool gpuTileFlagShiftedByHalf(GPUTileFlags flags) {
+         return flags & 0x20;
+     }
++
++    // TK64: margins of the replacement (docs/specs/texture-margins.md).
++    bool gpuTileFlagHasMargin(GPUTileFlags flags) {
++        return flags & 0x40;
++    }
++
++    float2 gpuTileMarginStart(GPUTileFlags flags) {
++        return float2(float((flags >> 8) & 0xFFU), float((flags >> 16) & 0xFFU));
++    }
+ #endif
+     struct GPUTile {
+         // TK64: every float3 starts at a multiple of 16 bytes and the size is a multiple of 16, so this struct has the

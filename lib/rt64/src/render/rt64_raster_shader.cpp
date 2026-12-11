@@ -21,6 +21,9 @@
 #include "shaders/RasterPSSpecConstantFlatSlots.hlsl.spirv.h"
 #include "shaders/RasterPSSpecConstantFlatSlotsMS.hlsl.spirv.h"
 #include "shaders/RasterVSDynamic.hlsl.spirv.h"
+#include "shaders/RasterVSDynamicMaterial.hlsl.spirv.h"
+#include "shaders/RasterPSDynamicMaterial.hlsl.spirv.h"
+#include "shaders/RasterPSDynamicMaterialMS.hlsl.spirv.h"
 #include "shaders/RasterVSSpecConstant.hlsl.spirv.h"
 #include "shaders/RasterVSSpecConstantFlat.hlsl.spirv.h"
 #include "shaders/PostBlendDitherNoiseAddPS.hlsl.spirv.h"
@@ -37,6 +40,9 @@
 #   include "shaders/RasterPSDynamicSlots.hlsl.dxil.h"
 #   include "shaders/RasterPSDynamicSlotsMS.hlsl.dxil.h"
 #   include "shaders/RasterVSDynamic.hlsl.dxil.h"
+#   include "shaders/RasterVSDynamicMaterial.hlsl.dxil.h"
+#   include "shaders/RasterPSDynamicMaterial.hlsl.dxil.h"
+#   include "shaders/RasterPSDynamicMaterialMS.hlsl.dxil.h"
 #   include "shaders/PostBlendDitherNoiseAddPS.hlsl.dxil.h"
 #   include "shaders/PostBlendDitherNoiseSubPS.hlsl.dxil.h"
 #   include "shaders/PostBlendDitherNoiseSubNegativePS.hlsl.dxil.h"
@@ -80,6 +86,26 @@ namespace RT64 {
         RenderInputElement("POSITION", 0, 0, RasterPositionFormat, 0, 0),
         RenderInputElement("TEXCOORD", 0, 1, RasterTexcoordFormat, 1, 0),
         RenderInputElement("COLOR", 0, 2, RasterColorFormat, 2, 0)
+    };
+
+    // TK64: the material ubershader also takes the world position of each vertex (MaterialWorldCS).
+    static const RenderFormat RasterWorldPositionFormat = RenderFormat::R32G32B32A32_FLOAT;
+
+    static const RenderInputSlot RasterMaterialInputSlots[5] = {
+        RenderInputSlot(0, RenderFormatSize(RasterPositionFormat)),
+        RenderInputSlot(1, RenderFormatSize(RasterTexcoordFormat)),
+        RenderInputSlot(2, RenderFormatSize(RasterColorFormat)),
+        RenderInputSlot(3, RenderFormatSize(RasterWorldPositionFormat)),
+        RenderInputSlot(4, RenderFormatSize(RasterWorldPositionFormat))
+    };
+
+    // TK64: TEXCOORD2 is the camera position of the vertex (MaterialWorldCS), for parallax.
+    static const RenderInputElement RasterMaterialInputElements[5] = {
+        RenderInputElement("POSITION", 0, 0, RasterPositionFormat, 0, 0),
+        RenderInputElement("TEXCOORD", 0, 1, RasterTexcoordFormat, 1, 0),
+        RenderInputElement("COLOR", 0, 2, RasterColorFormat, 2, 0),
+        RenderInputElement("TEXCOORD", 1, 3, RasterWorldPositionFormat, 3, 0),
+        RenderInputElement("TEXCOORD", 2, 4, RasterWorldPositionFormat, 4, 0)
     };
 
     // OptimizerCacheSPIRV
@@ -366,10 +392,10 @@ namespace RT64 {
         pipelineDesc.depthWriteEnabled = c.zUpd;
         pipelineDesc.depthTargetFormat = RenderFormat::D32_FLOAT;
         pipelineDesc.multisampling = c.multisampling;
-        pipelineDesc.inputSlots = RasterInputSlots;
-        pipelineDesc.inputSlotsCount = uint32_t(std::size(RasterInputSlots));
-        pipelineDesc.inputElements = RasterInputElements;
-        pipelineDesc.inputElementsCount = uint32_t(std::size(RasterInputElements));
+        pipelineDesc.inputSlots = c.materialInputs ? RasterMaterialInputSlots : RasterInputSlots;
+        pipelineDesc.inputSlotsCount = c.materialInputs ? uint32_t(std::size(RasterMaterialInputSlots)) : uint32_t(std::size(RasterInputSlots));
+        pipelineDesc.inputElements = c.materialInputs ? RasterMaterialInputElements : RasterInputElements;
+        pipelineDesc.inputElementsCount = c.materialInputs ? uint32_t(std::size(RasterMaterialInputElements)) : uint32_t(std::size(RasterInputElements));
         pipelineDesc.pipelineLayout = c.pipelineLayout;
         pipelineDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
         pipelineDesc.vertexShader = c.vertexShader;
@@ -452,7 +478,7 @@ namespace RT64 {
     const uint64_t RasterShaderUber::RasterPSLibraryHash = 0;
 #endif
 
-    RasterShaderUber::RasterShaderUber(RenderDevice *device, RenderShaderFormat shaderFormat, const RenderMultisampling &multisampling, const ShaderLibrary *shaderLibrary, uint32_t threadCount) {
+    RasterShaderUber::RasterShaderUber(RenderDevice *device, RenderShaderFormat shaderFormat, const RenderMultisampling &multisampling, const ShaderLibrary *shaderLibrary, uint32_t threadCount, bool materials, const RenderPipelineLayout *sharedPipelineLayout) {
         assert(device != nullptr);
 
         // Create the shaders.
@@ -473,6 +499,13 @@ namespace RT64 {
                 PSBlob = useMSAA ? RasterPSDynamicSlotsMSBlobDXIL : RasterPSDynamicSlotsBlobDXIL;
                 PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicSlotsMSBlobDXIL) : std::size(RasterPSDynamicSlotsBlobDXIL));
             }
+
+            if (materials) {
+                VSBlob = RasterVSDynamicMaterialBlobDXIL;
+                VSBlobSize = uint32_t(std::size(RasterVSDynamicMaterialBlobDXIL));
+                PSBlob = useMSAA ? RasterPSDynamicMaterialMSBlobDXIL : RasterPSDynamicMaterialBlobDXIL;
+                PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicMaterialMSBlobDXIL) : std::size(RasterPSDynamicMaterialBlobDXIL));
+            }
             break;
 #   endif
         case RenderShaderFormat::SPIRV:
@@ -483,6 +516,13 @@ namespace RT64 {
             if (textureSlots) {
                 PSBlob = useMSAA ? RasterPSDynamicSlotsMSBlobSPIRV : RasterPSDynamicSlotsBlobSPIRV;
                 PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicSlotsMSBlobSPIRV) : std::size(RasterPSDynamicSlotsBlobSPIRV));
+            }
+
+            if (materials) {
+                VSBlob = RasterVSDynamicMaterialBlobSPIRV;
+                VSBlobSize = uint32_t(std::size(RasterVSDynamicMaterialBlobSPIRV));
+                PSBlob = useMSAA ? RasterPSDynamicMaterialMSBlobSPIRV : RasterPSDynamicMaterialBlobSPIRV;
+                PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicMaterialMSBlobSPIRV) : std::size(RasterPSDynamicMaterialBlobSPIRV));
             }
             break;
 #   ifdef __APPLE__
@@ -495,6 +535,8 @@ namespace RT64 {
                 PSBlob = useMSAA ? RasterPSDynamicSlotsMSBlobMSL : RasterPSDynamicSlotsBlobMSL;
                 PSBlobSize = uint32_t(useMSAA ? std::size(RasterPSDynamicSlotsMSBlobMSL) : std::size(RasterPSDynamicSlotsBlobMSL));
             }
+
+            assert(!materials && "TK64 materials are D3D12 and Vulkan only.");
             break;
 #   endif
         default:
@@ -518,6 +560,9 @@ namespace RT64 {
         layoutBuilder.end();
         pipelineLayout = layoutBuilder.create(device);
 
+        // TK64: the material ubershader draws with the regular ubershader's layout, the one the renderer binds.
+        const RenderPipelineLayout *creationPipelineLayout = (sharedPipelineLayout != nullptr) ? sharedPipelineLayout : pipelineLayout.get();
+
         // Generate all possible combinations of pipeline creations and assign them to each thread. Skip the ones that are invalid.
         uint32_t pipelineCount = uint32_t(std::size(pipelines));
         pipelineThreadCreations.clear();
@@ -525,7 +570,7 @@ namespace RT64 {
 
         PipelineCreation creation;
         creation.device = device;
-        creation.pipelineLayout = pipelineLayout.get();
+        creation.pipelineLayout = creationPipelineLayout;
         creation.vertexShader = vertexShader.get();
         creation.pixelShader = pixelShader.get();
         creation.alphaBlend = true;
@@ -533,6 +578,7 @@ namespace RT64 {
         creation.NoN = true;
         creation.usesHDR = shaderLibrary->usesHDR;
         creation.multisampling = multisampling;
+        creation.materialInputs = materials;
 
         uint32_t threadIndex = 0;
         for (uint32_t i = 0; i < pipelineCount; i++) {
@@ -591,7 +637,7 @@ namespace RT64 {
         postBlendDesc.inputSlotsCount = uint32_t(std::size(RasterInputSlots));
         postBlendDesc.inputElements = RasterInputElements;
         postBlendDesc.inputElementsCount = uint32_t(std::size(RasterInputElements));
-        postBlendDesc.pipelineLayout = pipelineLayout.get();
+        postBlendDesc.pipelineLayout = creationPipelineLayout;
         postBlendDesc.primitiveTopology = RenderPrimitiveTopology::TRIANGLE_LIST;
         postBlendDesc.vertexShader = vertexShader.get();
         postBlendDesc.pixelShader = postBlendAddPixelShader.get();

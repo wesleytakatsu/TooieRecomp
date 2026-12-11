@@ -72,16 +72,30 @@ void computeLOD(OtherMode otherMode, uint rdpTileCount, float2 primLOD, float re
 }
 
 float4 clampWrapMirrorSample(const RDPTile rdpTile, const GPUTile gpuTile, float2 tcScale, int2 texelInt, uint tlut, bool gpuTileUsesTMEM, uint mipLevel) {
-    if (rdpTile.cms & G_TX_CLAMP) {
+    // TK64: a replacement with margins clamps at the edge of its whole image, tile plus margins, and its clamped axes
+    // do not wrap (docs/specs/texture-margins.md).
+    const bool marginS = gpuTileFlagHasMargin(gpuTile.flags) && ((rdpTile.cms & G_TX_CLAMP) != 0);
+    const bool marginT = gpuTileFlagHasMargin(gpuTile.flags) && ((rdpTile.cmt & G_TX_CLAMP) != 0);
+    const int2 marginExtent = int2(round(gpuTile.textureDimensions.xy * tcScale / gpuTile.tcScale));
+    if (marginS) {
+        texelInt.x = clamp(texelInt.x, 0, marginExtent.x - 1);
+    }
+    else if (rdpTile.cms & G_TX_CLAMP) {
         texelInt.x = clamp(texelInt.x, 0, (round(tcScale.x * rdpTile.lrs) / 4) - (round(tcScale.x * rdpTile.uls) / 4) + round(tcScale.x - 1.0f));
     }
 
-    if (rdpTile.cmt & G_TX_CLAMP) {
+    if (marginT) {
+        texelInt.y = clamp(texelInt.y, 0, marginExtent.y - 1);
+    }
+    else if (rdpTile.cmt & G_TX_CLAMP) {
         texelInt.y = clamp(texelInt.y, 0, (round(tcScale.y * rdpTile.lrt) / 4) - (round(tcScale.y * rdpTile.ult) / 4) + round(tcScale.y - 1.0f));
     }
-    
+
     const int masks = round(rdpTile.masks * tcScale.x);
-    if ((rdpTile.cms & G_TX_MIRROR) && (masks > 0) && (modulo(texelInt.x, masks * 2) >= masks)) {
+    if (marginS) {
+        // Already inside the image.
+    }
+    else if ((rdpTile.cms & G_TX_MIRROR) && (masks > 0) && (modulo(texelInt.x, masks * 2) >= masks)) {
         texelInt.x = (masks - 1) - modulo(texelInt.x, masks);
     }
     else {
@@ -89,7 +103,10 @@ float4 clampWrapMirrorSample(const RDPTile rdpTile, const GPUTile gpuTile, float
     }
 
     const int maskt = round(rdpTile.maskt * tcScale.y);
-    if ((rdpTile.cmt & G_TX_MIRROR) && (maskt > 0) && (modulo(texelInt.y, maskt * 2) >= maskt)) {
+    if (marginT) {
+        // Already inside the image.
+    }
+    else if ((rdpTile.cmt & G_TX_MIRROR) && (maskt > 0) && (modulo(texelInt.y, maskt * 2) >= maskt)) {
         texelInt.y = (maskt - 1) - modulo(texelInt.y, maskt);
     }
     else {
@@ -243,6 +260,11 @@ float4 sampleTexture(OtherMode otherMode, RenderFlags renderFlags, float2 inputU
     
     uvCoord *= gpuTile.tcScale;
     uvCoord -= (float2(rdpTile.uls, rdpTile.ult) * gpuTile.ulScale) / 4.0f;
+
+    // TK64: a replacement with margins starts before the tile; move into its image (docs/specs/texture-margins.md).
+    if (gpuTileFlagHasMargin(gpuTile.flags)) {
+        uvCoord += gpuTileMarginStart(gpuTile.flags) * gpuTile.tcScale;
+    }
     
     const uint filter = otherMode.textFilt();
     const uint cycleType = otherMode.cycleType();

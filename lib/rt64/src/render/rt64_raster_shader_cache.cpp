@@ -4,6 +4,9 @@
 
 #include "rt64_raster_shader_cache.h"
 
+#include "rt64_texture_slots.h"
+#include "tk64/tk64_material.h"
+
 #include "common/rt64_thread.h"
 
 #define ENABLE_OPTIMIZED_SHADER_GENERATION
@@ -103,6 +106,15 @@ namespace RT64 {
         this->multisampling = multisampling;
 
         shaderUber = std::make_unique<RasterShaderUber>(device, shaderFormat, multisampling, shaderLibrary, ubershaderThreadCount);
+
+        // TK64: the material ubershader exists only where materials can be turned on (D3D12/Vulkan, no kill switch), so
+        // the host can switch them at run time; it draws nothing while they are off. Never in the handheld build
+        // (TK64_MOBILE), whose raster parameters have no material mode.
+#   ifndef TK64_MOBILE
+        if (tk64::materialsAvailable() && !useTextureSlots(device) && ((shaderFormat == RenderShaderFormat::DXIL) || (shaderFormat == RenderShaderFormat::SPIRV))) {
+            shaderUberMaterial = std::make_unique<RasterShaderUber>(device, shaderFormat, multisampling, shaderLibrary, ubershaderThreadCount, true, shaderUber->pipelineLayout.get());
+        }
+#   endif
         usesHDR = shaderLibrary->usesHDR;
 
         // Initialize the re-spirv optimizer cache.
@@ -173,6 +185,14 @@ namespace RT64 {
 
     RasterShaderUber *RasterShaderCache::getGPUShaderUber() const {
         return shaderUber.get();
+    }
+
+    RasterShaderUber *RasterShaderCache::getGPUShaderUberMaterial() const {
+        if (shaderUberMaterial != nullptr) {
+            shaderUberMaterial->waitForPipelineCreation();
+        }
+
+        return shaderUberMaterial.get();
     }
 
     uint32_t RasterShaderCache::shaderCount() {

@@ -69,6 +69,12 @@ void VSMain(
     in float4 iPosition : POSITION
     , in float2 iUV : TEXCOORD
     , in float4 iColor : COLOR
+#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
+    // TK64: world position of the vertex (MaterialWorldCS), a fourth vertex stream. Only indexed triangles use the
+    // material ubershader.
+    , in float4 iWorldPos : TEXCOORD1
+    , in float4 iEye : TEXCOORD2
+#endif
     , out float4 oPosition : SV_POSITION
     , out float2 oUV : TEXCOORD
     , out float4 oSmoothColor : COLOR0
@@ -79,11 +85,19 @@ void VSMain(
     , out float4 oFlatColor : COLOR1
 #endif
 #endif
+#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
+    , out float3 oWorldPos : TEXCOORD1
+    , out float4 oEye : TEXCOORD2
+#endif
 )
 {
 #if !defined(DYNAMIC_RENDER_PARAMS) && !defined(VERTEX_FLAT_COLOR)
     float4 oFlatColor;
 #endif
     RasterVS(getRenderParams(), iPosition, iUV, iColor, oPosition, oUV, oSmoothColor, oFlatColor);
+#if defined(TK64_MATERIALS) && !defined(TK64_MOBILE)
+    oWorldPos = iWorldPos.xyz;
+    oEye = iEye;
+#endif
 }
 #endif

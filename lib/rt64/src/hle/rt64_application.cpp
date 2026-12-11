@@ -44,6 +44,7 @@ namespace plume {
 }
 
 #include "tk64/tk64_texture_residency.h"
+#include "tk64/tk64_material.h"
 
 namespace RT64 {
     // Constants
@@ -464,6 +465,9 @@ namespace RT64 {
 
         // Create the shader library.
         const RenderMultisampling multisampling = RasterShader::generateMultisamplingPattern(userConfig.msaaSampleCount(), device->getCapabilities().sampleLocations);
+        // TK64: materials only on D3D12 and Vulkan; known before the shader library and caches, which build the material
+        // shaders only while materials are on.
+        tk64::setMaterialsSupported((chosenGraphicsAPI == UserConfiguration::GraphicsAPI::D3D12) || (chosenGraphicsAPI == UserConfiguration::GraphicsAPI::Vulkan));
         shaderLibrary = std::make_unique<ShaderLibrary>(usesHDR, usesHardwareResolve);
         shaderLibrary->setupCommonShaders(renderInterface.get(), device.get());
         shaderLibrary->setupMultisamplingShaders(renderInterface.get(), device.get(), multisampling);
@@ -491,7 +495,7 @@ namespace RT64 {
         uint64_t texturePoolSize = std::max((deviceDescription.dedicatedVideoMemory * 2) / 3, MinimumTexturePoolSize);
         textureCache->setReplacementPoolMaxSize(texturePoolSize);
 
-        // TK64: texture streaming only on D3D12 and Vulkan (TK64's own backends report Automatic), budget from the pool.
+        // TK64: texture streaming and materials only on D3D12 and Vulkan (TK64's own backends report Automatic), budget from the pool.
         tk64::setTextureStreamingSupported((chosenGraphicsAPI == UserConfiguration::GraphicsAPI::D3D12) || (chosenGraphicsAPI == UserConfiguration::GraphicsAPI::Vulkan));
         tk64::setTextureStreamingAutomaticBudget(texturePoolSize);
 

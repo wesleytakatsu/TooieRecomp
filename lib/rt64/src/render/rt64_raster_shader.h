@@ -55,6 +55,7 @@ namespace RT64 {
         bool zUpd;
         bool cvgAdd;
         bool usesHDR;
+        bool materialInputs = false; // TK64: fourth vertex stream with the world position (material ubershader).
         std::vector<RenderSpecConstant> specConstants;
         RenderMultisampling multisampling;
     };
@@ -95,7 +96,8 @@ namespace RT64 {
         std::unique_ptr<RenderShader> vertexShader;
         std::unique_ptr<RenderShader> pixelShader;
 
-        RasterShaderUber(RenderDevice *device, RenderShaderFormat shaderFormat, const RenderMultisampling &multisampling, const ShaderLibrary *shaderLibrary, uint32_t threadCount);
+        // TK64: materials selects the material ubershader (TK64_MATERIALS variant, DXIL and SPIR-V only, no texture slots).
+        RasterShaderUber(RenderDevice *device, RenderShaderFormat shaderFormat, const RenderMultisampling &multisampling, const ShaderLibrary *shaderLibrary, uint32_t threadCount, bool materials = false, const RenderPipelineLayout *sharedPipelineLayout = nullptr);
         ~RasterShaderUber();
         void threadCreatePipelines(uint32_t threadIndex);
         void waitForPipelineCreation();

@@ -18,6 +18,11 @@ namespace interop {
             uint rawTMEM : 1;
             uint hasMipmaps : 1;
             uint shiftedByHalf : 1;
+            // TK64: the replacement has margins (docs/specs/texture-margins.md); left and top in native texels.
+            uint hasMargin : 1;
+            uint reserved : 1;
+            uint marginLeft : 8;
+            uint marginTop : 8;
         };
 
         uint value;
@@ -48,6 +53,15 @@ namespace interop {
 
     bool gpuTileFlagShiftedByHalf(GPUTileFlags flags) {
         return flags & 0x20;
+    }
+
+    // TK64: margins of the replacement (docs/specs/texture-margins.md).
+    bool gpuTileFlagHasMargin(GPUTileFlags flags) {
+        return flags & 0x40;
+    }
+
+    float2 gpuTileMarginStart(GPUTileFlags flags) {
+        return float2(float((flags >> 8) & 0xFFU), float((flags >> 16) & 0xFFU));
     }
 #endif
     struct GPUTile {

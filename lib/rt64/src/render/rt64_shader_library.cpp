@@ -4,6 +4,8 @@
 
 #include "rt64_shader_library.h"
 
+#include "tk64/tk64_material.h"
+
 #include "common/rt64_common.h"
 #include "shared/rt64_render_target_copy.h"
 #include "shared/rt64_rsp_vertex_test_z.h"
@@ -31,6 +33,7 @@
 #include "shaders/RSPVertexTestZCS.hlsl.spirv.h"
 #include "shaders/RSPVertexTestZCSMS.hlsl.spirv.h"
 #include "shaders/RSPWorldCS.hlsl.spirv.h"
+#include "shaders/MaterialWorldCS.hlsl.spirv.h"
 #include "shaders/RtCopyColorToDepthPS.hlsl.spirv.h"
 #include "shaders/RtCopyColorToDepth2XPS.hlsl.spirv.h"
 #include "shaders/RtCopyColorToDepth4XPS.hlsl.spirv.h"
@@ -77,6 +80,7 @@
 #   include "shaders/RSPVertexTestZCS.hlsl.dxil.h"
 #   include "shaders/RSPVertexTestZCSMS.hlsl.dxil.h"
 #   include "shaders/RSPWorldCS.hlsl.dxil.h"
+#   include "shaders/MaterialWorldCS.hlsl.dxil.h"
 #   include "shaders/RtCopyColorToDepthPS.hlsl.dxil.h"
 #   include "shaders/RtCopyColorToDepth2XPS.hlsl.dxil.h"
 #   include "shaders/RtCopyColorToDepth4XPS.hlsl.dxil.h"
@@ -122,6 +126,7 @@
 #   include "shaders/RSPVertexTestZCS.hlsl.metal.h"
 #   include "shaders/RSPVertexTestZCSMS.hlsl.metal.h"
 #   include "shaders/RSPWorldCS.hlsl.metal.h"
+#   include "shaders/MaterialWorldCS.hlsl.metal.h"
 #   include "shaders/RtCopyColorToDepthPS.hlsl.metal.h"
 #   include "shaders/RtCopyColorToDepth2XPS.hlsl.metal.h"
 #   include "shaders/RtCopyColorToDepth4XPS.hlsl.metal.h"
@@ -551,6 +556,20 @@ namespace RT64 {
             std::unique_ptr<RenderShader> computeShader = device->createShader(CREATE_SHADER_INPUTS(RSPWorldCSBlobDXIL, RSPWorldCSBlobSPIRV, RSPWorldCSBlobMSL, "CSMain", shaderFormat));
             RenderComputePipelineDesc pipelineDesc(rspWorld.pipelineLayout.get(), computeShader.get(), 64, 1, 1);
             rspWorld.pipeline = device->createComputePipeline(pipelineDesc);
+        }
+
+        // TK64: Material World, only where materials can be turned on (tk64_material.h).
+        if (tk64::materialsAvailable()) {
+            MaterialWorldDescriptorSet descriptorSet;
+            layoutBuilder.begin();
+            layoutBuilder.addPushConstant(0, 0, sizeof(uint32_t) * 4, RenderShaderStageFlag::COMPUTE);
+            layoutBuilder.addDescriptorSet(descriptorSet);
+            layoutBuilder.end();
+            materialWorld.pipelineLayout = layoutBuilder.create(device);
+
+            std::unique_ptr<RenderShader> computeShader = device->createShader(CREATE_SHADER_INPUTS(MaterialWorldCSBlobDXIL, MaterialWorldCSBlobSPIRV, MaterialWorldCSBlobMSL, "CSMain", shaderFormat));
+            RenderComputePipelineDesc pipelineDesc(materialWorld.pipelineLayout.get(), computeShader.get(), 64, 1, 1);
+            materialWorld.pipeline = device->createComputePipeline(pipelineDesc);
         }
 
         // Texture Copy.

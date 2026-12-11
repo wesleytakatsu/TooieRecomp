@@ -18,7 +18,10 @@ namespace interop {
         uint vsFixedDepth;
         float vsFixedDepthValue;
 #else
-        uint3 padding;
+        // TK64: material shading mode of the material ubershader (docs/specs/materials.md): 0 none, 1 debug normals,
+        // 2 debug world positions. Ignored by every other raster shader.
+        uint materialMode;
+        uint2 padding;
 #endif
         float2 screenScale;
         float2 screenOffset;
