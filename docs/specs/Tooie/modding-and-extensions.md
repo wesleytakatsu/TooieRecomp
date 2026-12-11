@@ -3,7 +3,7 @@ title: "TooieRecomp Spec — Modding, Extensions and Asset Customization"
 description: "Specification for the recomp extension API, extended object data structures, texture pack container formats (.rtz), and mod callback hooks."
 status: current
 area: "specs/Tooie"
-updated: 2026-12-09
+updated: 2026-12-11
 tags: [specs, tooierecomp, modding, extensions, rtz, textures, api]
 ---
 
@@ -88,7 +88,7 @@ struct ExtensionContext {
   `rt64-tk64-texture-margins` from TK64 `e4794dc`; contracts: TK64 `docs/specs/materials.md` and
   `docs/specs/texture-margins.md`). Upstream RT64 ignores both keys, so such packs still load there as color packs.
   - `material` (with `configuration.materialVersion` = 1): `normal` and/or `orm` map paths, plus `normalSpace`,
-    `normalY` and `depth` (parallax height scale, height in the ORM alpha). Drawn only when Graphics > Materials is On or
+    `normalY` and `depth` (parallax height scale, height in the ORM alpha). The polygon sits at mid-height of the relief (height 0.5 does not move; higher stands out, lower sinks; TK64 `f51e30a`, patch `rt64-tk64-parallax-pivot`), and on a clamped axis with a margin the edge keeps its own height, so neighbours whose heights and `depth` match at the seam meet without a step. Drawn only when Graphics > Materials is On or
     Relief View, and only on Direct3D 12 or Vulkan (REQ-CFG-06).
   - `margin`: `[left, top, right, bottom]` in native texels (integers 0..255). The image covers the tile plus the
     margins, so geometry that samples past a clamped edge shows drawn content instead of the repeated last texel. Give

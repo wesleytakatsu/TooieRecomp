@@ -64,3 +64,4 @@ RecompFrontend	lib/RecompFrontend	patches-local/recompfrontend-turbo-input.patch
 RecompFrontend	lib/RecompFrontend	patches-local/recompfrontend-graphics-defaults-radio-wrap.patch	c4b9a438a0d1222a89d802f707550b6f60e610496217298875a7e4fdb06847c7	2ca958b integrated tree
 rt64	lib/rt64	patches-local/rt64-tk64-materials.patch	0c8db6ad3a3fb7ec3f52958e66ba14ed7cb325e8e88cb2b15e9baa698962b632	TK64@5e553b8 integrated tree
 rt64	lib/rt64	patches-local/rt64-tk64-texture-margins.patch	6f8c663312501d100d4c7643c12408fba02ee23d1c095890eacff611597f5c75	TK64@e4794dc integrated tree
+rt64	lib/rt64	patches-local/rt64-tk64-parallax-pivot.patch	9a2ca5fec3427b5ac1ba6da0a5d9b78127083d13d81777930bcf6090c84395d1	TK64@f51e30a integrated tree
