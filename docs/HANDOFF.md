@@ -601,6 +601,10 @@ validação pendente na spec de testes. Não há plano de execução ativo na ra
 
 ## Notas operacionais
 
+- Branch `canary` (homologação, criada 2026-12-11 a partir da `main` `e8cccfd`): recebe por merge todas as branches
+  e PRs de trabalho para testar juntas antes da `main`. A `main` continua estável e é a base das releases; nada é
+  publicado a partir da `canary` sem pedido do usuário. Conteúdo inicial: `feat/tk64-materials-margins` (materiais,
+  margens e pivô do parallax do TK64).
 - Windows: `tools\windows\Build-Tooie.ps1 -Stage Test` **não** atualiza `build-win\TooieRecompiled.exe`; recompile
   `build-win` com ninja antes de medir ou entregar build para teste.
 - Pacote de release do Windows: `Build-Tooie.ps1 -Stage Package -ReleaseVersion <ver>` a partir de um worktree limpo
